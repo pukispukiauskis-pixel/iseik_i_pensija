@@ -3,7 +3,11 @@
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build_android:
@@ -61,8 +65,30 @@ jobs:
       - name: Build Windows Release
         run: flutter build windows --release
 
-      - name: Upload Windows Release (EXE + DLLs)
+      - name: Zip Windows Release
+        shell: pwsh
+        run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath iseik-i-pensija-windows.zip
+
+      - name: Upload Windows ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: iseik-i-pensija-windows-exe
-          path: build/windows/x64/runner/Release/
+          name: iseik-i-pensija-windows-zip
+          path: iseik-i-pensija-windows.zip
+
+  release:
+    name: Create GitHub Release
+    needs: [build_android, build_windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release_files
+          merge-multiple: true
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release_files/*
