@@ -1,0 +1,800 @@
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
+
+import '../data/events_data.dart';
+import '../data/initial_assets.dart';
+import '../models/models.dart';
+import 'futures_engine.dart';
+import 'loan_engine.dart';
+import 'market_engine.dart';
+
+/// Central ChangeNotifier orchestrating game state, trading, loans, events, and quarterly simulation.
+class GameController extends ChangeNotifier {
+  GameController({
+    MarketEngine? marketEngine,
+    FuturesEngine? futuresEngine,
+    LoanEngine? loanEngine,
+    List<Asset>? initialAssets,
+    PlayerState? initialPlayer,
+    List<GameEvent>? macroEvents,
+    List<GameEvent>? lifeEvents,
+    this.enableRandomEvents = false,
+    this.autoEmergencyLoan = false,
+    Random? random,
+  })  : _marketEngine = marketEngine ?? MarketEngine(),
+        _futuresEngine = futuresEngine ?? const FuturesEngine(),
+        _loanEngine = loanEngine ?? const LoanEngine(),
+        _assets = List<Asset>.from(initialAssets ?? createInitialAssets()),
+        _player = initialPlayer ?? const PlayerState(),
+        _macroEvents = List<GameEvent>.from(macroEvents ?? createMacroEvents()),
+        _lifeEvents = List<GameEvent>.from(lifeEvents ?? createLifeEvents()),
+        _random = random ?? Random();
+
+  /// Annual capital gains tax rate applied in Q4 on positive yearly realized profit.
+  static const double capitalGainsTaxRate = 0.15;
+
+  /// Annual essential expenses inflation rate applied in Q4 (+4%).
+  static const double annualInflationRate = 0.04;
+
+  final MarketEngine _marketEngine;
+  final FuturesEngine _futuresEngine;
+  final LoanEngine _loanEngine;
+  final List<GameEvent> _macroEvents;
+  final List<GameEvent> _lifeEvents;
+  final Random _random;
+
+  /// Whether Macro and Life event cards are drawn automatically every quarter.
+  final bool enableRandomEvents;
+
+  /// Whether negative cash automatically draws from the 18% APR Emergency rescue loan (up to 10,000 EUR).
+  final bool autoEmergencyLoan;
+
+  List<Asset> _assets;
+  PlayerState _player;
+  int _positionCounter = 0;
+
+  PlayerState get player => _player;
+  List<Asset> get assets => List<Asset>.unmodifiable(_assets);
+  MarketPhase get marketPhase => _marketEngine.currentPhase;
+  MarketEngine get marketEngine => _marketEngine;
+  FuturesEngine get futuresEngine => _futuresEngine;
+  LoanEngine get loanEngine => _loanEngine;
+
+  /// Returns an asset by [id], or null if not found.
+  Asset? assetById(String id) {
+    for (final asset in _assets) {
+      if (asset.id == id) return asset;
+    }
+    return null;
+  }
+
+  /// Current expected quarterly passive income from all spot holdings.
+  double get quarterlyPassiveIncome =>
+      _calculatePassiveIncome(_player.holdings, _assetsById());
+
+  /// Current quarterly loan interest across all active loans (`principal * annualRate / 4`).
+  double get quarterlyLoanInterest => _loanEngine.calculateQuarterlyInterest(
+        loans: _player.loans,
+        investmentAnnualRate: _player.investmentLoanAnnualRate,
+      );
+
+  /// Total quarterly expenses (essential expenses + loan interest), which defines the retirement bar.
+  double get totalQuarterlyExpenses =>
+      _player.essentialExpenses + quarterlyLoanInterest;
+
+  /// Ratio of quarterly passive income to total quarterly expenses (uncapped).
+  double get freedomRatio {
+    final totalExp = totalQuarterlyExpenses;
+    if (totalExp <= 0) return 1.0;
+    return quarterlyPassiveIncome / totalExp;
+  }
+
+  /// Clamped 0.0..1.0 progress towards financial freedom.
+  double get freedomProgress => freedomRatio.clamp(0.0, 1.0);
+
+  /// Remaining borrowing limit for a given [LoanType].
+  double remainingLoanLimit(LoanType type) =>
+      _loanEngine.remainingLimit(_player.loans, type);
+
+  /// Market value of all spot holdings in EUR.
+  double get totalSpotValue {
+    final map = _assetsById();
+    var total = 0.0;
+    for (final holding in _player.holdings.values) {
+      final asset = map[holding.assetId];
+      if (asset != null) {
+        total += holding.quantity * asset.price;
+      }
+    }
+    return total;
+  }
+
+  /// Sum of current positive isolated equity across all open futures positions.
+  double get totalFuturesEquity {
+    final map = _assetsById();
+    var total = 0.0;
+    for (final pos in _player.futuresPositions) {
+      final asset = map[pos.assetId];
+      if (asset != null) {
+        total += max(0.0, pos.equity(asset.price));
+      }
+    }
+    return total;
+  }
+
+  /// Total player net worth (cash + spot portfolio + futures equity - loan debt).
+  double get netWorth =>
+      _player.cash + totalSpotValue + totalFuturesEquity - _player.totalLoanDebt;
+
+  /// Buys spot units of [assetId] for a given EUR [amountEur].
+  /// Returns null on success or a Lithuanian error message on validation failure.
+  String? buySpotByAmount({
+    required String assetId,
+    required double amountEur,
+    bool consumeActionPoint = true,
+  }) {
+    if (amountEur <= 0) {
+      return 'Pirkimo suma turi būti didesnė už 0 €.';
+    }
+    final asset = assetById(assetId);
+    if (asset == null) {
+      return 'Turtas nerastas.';
+    }
+    final units = amountEur / asset.price;
+    return buySpotUnits(
+      assetId: assetId,
+      units: units,
+      consumeActionPoint: consumeActionPoint,
+    );
+  }
+
+  /// Buys [units] of spot asset [assetId] at current market price.
+  /// Returns null on success or a Lithuanian error message on validation failure.
+  String? buySpotUnits({
+    required String assetId,
+    required double units,
+    bool consumeActionPoint = true,
+  }) {
+    if (_player.isGameOver) {
+      return 'Žaidimas jau baigėsi.';
+    }
+    if (consumeActionPoint && _player.actionPoints <= 0) {
+      return 'Nebeliko veiksmų taškų šiam ketvirčiui.';
+    }
+    if (units <= 0) {
+      return 'Kiekis turi būti didesnis už 0.';
+    }
+
+    final asset = assetById(assetId);
+    if (asset == null) {
+      return 'Turtas nerastas.';
+    }
+
+    final totalCost = units * asset.price;
+    if (totalCost > _player.cash + 1e-6) {
+      return 'Nepakanka grynųjų pinigų šiam pirkimui.';
+    }
+
+    final updatedHoldings = Map<String, SpotHolding>.from(_player.holdings);
+    final existing = updatedHoldings[assetId];
+    if (existing == null) {
+      updatedHoldings[assetId] = SpotHolding(
+        assetId: assetId,
+        quantity: units,
+        averageBuyPrice: asset.price,
+      );
+    } else {
+      final newQuantity = existing.quantity + units;
+      final newAveragePrice =
+          ((existing.quantity * existing.averageBuyPrice) + totalCost) /
+              newQuantity;
+      updatedHoldings[assetId] = existing.copyWith(
+        quantity: newQuantity,
+        averageBuyPrice: newAveragePrice,
+      );
+    }
+
+    _player = _player.copyWith(
+      cash: _player.cash - totalCost,
+      holdings: updatedHoldings,
+      actionPoints:
+          consumeActionPoint ? _player.actionPoints - 1 : _player.actionPoints,
+    );
+    notifyListeners();
+    return null;
+  }
+
+  /// Sells [units] of spot asset [assetId] at current price and records realized profit/loss.
+  /// Returns null on success or a Lithuanian error message on validation failure.
+  String? sellSpotUnits({
+    required String assetId,
+    required double units,
+    bool consumeActionPoint = true,
+  }) {
+    if (_player.isGameOver) {
+      return 'Žaidimas jau baigėsi.';
+    }
+    if (consumeActionPoint && _player.actionPoints <= 0) {
+      return 'Nebeliko veiksmų taškų šiam ketvirčiui.';
+    }
+    if (units <= 0) {
+      return 'Kiekis turi būti didesnis už 0.';
+    }
+
+    final asset = assetById(assetId);
+    if (asset == null) {
+      return 'Turtas nerastas.';
+    }
+
+    final existing = _player.holdings[assetId];
+    if (existing == null || existing.quantity <= 0) {
+      return 'Neturite šio turto vienetų.';
+    }
+
+    final clampedUnits = min(units, existing.quantity);
+    final proceeds = clampedUnits * asset.price;
+    final realizedPnl = (asset.price - existing.averageBuyPrice) * clampedUnits;
+
+    final updatedHoldings = Map<String, SpotHolding>.from(_player.holdings);
+    final remaining = existing.quantity - clampedUnits;
+    if (remaining <= 1e-9) {
+      updatedHoldings.remove(assetId);
+    } else {
+      updatedHoldings[assetId] = existing.copyWith(quantity: remaining);
+    }
+
+    _player = _player.copyWith(
+      cash: _player.cash + proceeds,
+      holdings: updatedHoldings,
+      yearlyRealizedProfit: _player.yearlyRealizedProfit + realizedPnl,
+      actionPoints:
+          consumeActionPoint ? _player.actionPoints - 1 : _player.actionPoints,
+    );
+    notifyListeners();
+    return null;
+  }
+
+  /// Sells the entire spot holding of [assetId].
+  String? sellSpotAll({
+    required String assetId,
+    bool consumeActionPoint = true,
+  }) {
+    final qty = _player.quantityOf(assetId);
+    if (qty <= 0) {
+      return 'Neturite šio turto vienetų.';
+    }
+    return sellSpotUnits(
+      assetId: assetId,
+      units: qty,
+      consumeActionPoint: consumeActionPoint,
+    );
+  }
+
+  /// Opens an isolated-margin futures position for [assetId].
+  /// Returns null on success or a Lithuanian error message on validation failure.
+  String? openFuturesPosition({
+    required String assetId,
+    required PositionSide side,
+    required double margin,
+    required int leverage,
+    bool consumeActionPoint = true,
+  }) {
+    if (_player.isGameOver) {
+      return 'Žaidimas jau baigėsi.';
+    }
+    if (consumeActionPoint && _player.actionPoints <= 0) {
+      return 'Nebeliko veiksmų taškų šiam ketvirčiui.';
+    }
+    if (!FuturesEngine.allowedLeverages.contains(leverage)) {
+      return 'Nepalaikomas svertas. Galimi: 2x, 3x, 5x, 10x.';
+    }
+    if (margin <= 0) {
+      return 'Marža turi būti didesnė už 0 €.';
+    }
+
+    final asset = assetById(assetId);
+    if (asset == null) {
+      return 'Turtas nerastas.';
+    }
+
+    final openFee = _futuresEngine.calculateFee(margin * leverage);
+    final totalRequired = margin + openFee;
+    if (totalRequired > _player.cash + 1e-6) {
+      return 'Nepakanka grynųjų maržai ir 0.06% atidarymo mokesčiui.';
+    }
+
+    _positionCounter += 1;
+    final openResult = _futuresEngine.openPosition(
+      id: 'fut_${_player.currentQuarter}_$_positionCounter',
+      asset: asset,
+      side: side,
+      margin: margin,
+      leverage: leverage,
+      openedQuarter: _player.currentQuarter,
+    );
+
+    final updatedPositions = List<FuturesPosition>.from(_player.futuresPositions)
+      ..add(openResult.position);
+
+    _player = _player.copyWith(
+      cash: _player.cash - openResult.totalCashRequired,
+      futuresPositions: updatedPositions,
+      actionPoints:
+          consumeActionPoint ? _player.actionPoints - 1 : _player.actionPoints,
+    );
+    notifyListeners();
+    return null;
+  }
+
+  /// Closes an active futures position by [positionId] at the asset's current price.
+  /// Returns null on success or a Lithuanian error message on validation failure.
+  String? closeFuturesPosition({
+    required String positionId,
+    bool consumeActionPoint = true,
+  }) {
+    if (_player.isGameOver) {
+      return 'Žaidimas jau baigėsi.';
+    }
+    if (consumeActionPoint && _player.actionPoints <= 0) {
+      return 'Nebeliko veiksmų taškų šiam ketvirčiui.';
+    }
+
+    final index =
+        _player.futuresPositions.indexWhere((pos) => pos.id == positionId);
+    if (index == -1) {
+      return 'Futures pozicija nerasta.';
+    }
+
+    final position = _player.futuresPositions[index];
+    final asset = assetById(position.assetId);
+    if (asset == null) {
+      return 'Susijęs turtas nerastas.';
+    }
+
+    final closeResult = _futuresEngine.closePosition(
+      position: position,
+      closePrice: asset.price,
+    );
+
+    final updatedPositions = List<FuturesPosition>.from(_player.futuresPositions)
+      ..removeAt(index);
+
+    _player = _player.copyWith(
+      cash: _player.cash + closeResult.payout,
+      futuresPositions: updatedPositions,
+      yearlyRealizedProfit:
+          _player.yearlyRealizedProfit + closeResult.realizedPnl,
+      actionPoints:
+          consumeActionPoint ? _player.actionPoints - 1 : _player.actionPoints,
+    );
+    notifyListeners();
+    return null;
+  }
+
+  /// Borrows [amount] from the Bank under [type] (Investment or Emergency) anytime.
+  /// Returns null on success or a Lithuanian error message on failure.
+  String? borrowLoan({
+    required LoanType type,
+    required double amount,
+  }) {
+    if (_player.isGameOver) {
+      return 'Žaidimas jau baigėsi.';
+    }
+
+    final result = _loanEngine.borrow(
+      loans: _player.loans,
+      type: type,
+      amount: amount,
+      investmentAnnualRate: _player.investmentLoanAnnualRate,
+    );
+
+    if (!result.isSuccess) {
+      return result.error;
+    }
+
+    _player = _player.copyWith(
+      cash: _player.cash + result.borrowedAmount,
+      loans: result.loans,
+    );
+    notifyListeners();
+    return null;
+  }
+
+  /// Repays up to [amount] of [type] without penalty.
+  /// Returns null on success or a Lithuanian error message on failure.
+  String? repayLoan({
+    required LoanType type,
+    required double amount,
+  }) {
+    if (_player.isGameOver) {
+      return 'Žaidimas jau baigėsi.';
+    }
+    if (amount <= 0) {
+      return 'Grąžinama suma turi būti didesnė už 0 €.';
+    }
+    if (amount > _player.cash + 1e-6) {
+      return 'Nepakanka grynųjų paskolos grąžinimui.';
+    }
+
+    final result = _loanEngine.repay(
+      loans: _player.loans,
+      type: type,
+      amount: amount,
+    );
+
+    if (!result.isSuccess) {
+      return result.error;
+    }
+
+    _player = _player.copyWith(
+      cash: _player.cash - result.repaidAmount,
+      loans: result.loans,
+    );
+    notifyListeners();
+    return null;
+  }
+
+  /// Resolves the currently pending Life Event card (simple or choice-based), unlocking "Next Quarter".
+  /// Returns null on success or a Lithuanian error message on validation failure.
+  String? resolveLifeEvent({String? choiceId}) {
+    final pending = _player.pendingLifeEvent;
+    if (pending == null) {
+      return 'Nėra aktyvaus gyvenimo įvykio.';
+    }
+
+    double cashDelta = 0.0;
+    double salaryDelta = 0.0;
+    double expensesDelta = 0.0;
+    int energyDelta = 0;
+
+    if (pending.isChoiceCard) {
+      final idx = pending.choices.indexWhere((c) => c.id == choiceId);
+      if (idx == -1) {
+        return 'Pasirinkite vieną iš galimų sprendimų.';
+      }
+      final choice = pending.choices[idx];
+      cashDelta = choice.cashDelta;
+      salaryDelta = choice.salaryDelta;
+      expensesDelta = choice.expensesDelta;
+      energyDelta = choice.energyDelta;
+    } else {
+      cashDelta = pending.cashDelta;
+      salaryDelta = pending.salaryDelta;
+      expensesDelta = pending.expensesDelta;
+      energyDelta = pending.energyDelta;
+    }
+
+    var cash = _player.cash + cashDelta;
+    final salary = max(0.0, _player.quarterlySalary + salaryDelta);
+    final expenses = max(0.0, _player.essentialExpenses + expensesDelta);
+    final energy = (_player.energy + energyDelta).clamp(0, 100);
+    var loans = _player.loans;
+    var status = _player.status;
+    var reason = _player.gameOverReason;
+
+    // Cover negative cash via emergency rescue loan if enabled.
+    if (cash < 0 && autoEmergencyLoan) {
+      final rescue = _loanEngine.applyEmergencyRescue(
+        loans: loans,
+        currentCash: cash,
+        investmentAnnualRate: _player.investmentLoanAnnualRate,
+      );
+      loans = rescue.loans;
+      cash = rescue.resultingCash;
+    }
+
+    // Check bankruptcy if cash remains negative after exhausting emergency credit & assets.
+    if (cash < 0 && status == GameStatus.playing) {
+      final assetsMap = _assetsById();
+      final sellableAssets = _calculateSpotValue(_player.holdings, assetsMap) +
+          _calculateFuturesEquity(_player.futuresPositions, assetsMap);
+      final remainingEmergency =
+          _loanEngine.remainingLimit(loans, LoanType.emergency);
+      if (autoEmergencyLoan &&
+          remainingEmergency <= 1e-6 &&
+          sellableAssets < -cash - 1e-6) {
+        status = GameStatus.lost;
+        reason = GameOverReason.bankruptcy;
+      }
+    }
+
+    _player = _player.copyWith(
+      cash: cash,
+      quarterlySalary: salary,
+      essentialExpenses: expenses,
+      energy: energy,
+      loans: loans,
+      status: status,
+      gameOverReason: reason,
+      clearPendingLifeEvent: true,
+      lastEvent: pending,
+    );
+    notifyListeners();
+    return null;
+  }
+
+  /// Executes the full quarterly turn sequence:
+  /// 1. Trigger Macro card -> update variable loan rates, market phase, prices, priceHistory ->
+  ///    evaluate Futures liquidations & apply funding fees.
+  /// 2. Add quarterly salary + passive income, subtract essential expenses and quarterly loan interest.
+  /// 3. If Q4: apply 15% tax on positive yearly realized profit and increase essential expenses by +4%.
+  /// 4. Auto-apply Emergency loan if cash < 0 (when enabled) -> check victory (passive >= total expenses)
+  ///    or defeat (bankruptcy / quarter 40).
+  /// 5. Draw 1 Life Event card (locks nextQuarter until player decides).
+  void nextQuarter({
+    List<Asset>? customNextAssets,
+    MarketPhase? overridePhase,
+    GameEvent? forcedMacroEvent,
+    GameEvent? forcedLifeEvent,
+    GameEvent? forcedEvent,
+  }) {
+    if (_player.isGameOver || _player.hasPendingLifeEvent) return;
+
+    final resolvedQuarter = _player.currentQuarter;
+    final wasQ4 = _player.isQ4;
+
+    // Step 1a: Determine Macro event card at the start of the quarter.
+    GameEvent? macroEvent = forcedMacroEvent ??
+        (forcedEvent != null && forcedEvent.type == EventType.macro
+            ? forcedEvent
+            : null);
+    if (macroEvent == null && enableRandomEvents && _macroEvents.isNotEmpty) {
+      macroEvent = _macroEvents[_random.nextInt(_macroEvents.length)];
+    }
+
+    // Apply Macro interest rate adjustment to variable Investment loans.
+    var investmentRate = _player.investmentLoanAnnualRate;
+    var loans = _player.loans;
+    if (macroEvent != null && macroEvent.loanRateDelta != 0.0) {
+      investmentRate = _loanEngine.adjustInvestmentAnnualRate(
+        investmentRate,
+        macroEvent.loanRateDelta,
+      );
+      loans = _loanEngine.syncInvestmentLoanRate(loans, investmentRate);
+    }
+
+    // Step 1b: Update market phase, asset prices, wicks, and priceHistory.
+    final effectivePhaseOverride = overridePhase ?? macroEvent?.forcedPhase;
+    final macroModifiers =
+        macroEvent?.assetPriceModifiers ?? const <String, double>{};
+
+    if (customNextAssets != null) {
+      final previousById = _assetsById();
+      _assets = customNextAssets.map((incoming) {
+        final modifier = (macroModifiers[incoming.id] ?? 0.0) +
+            (macroModifiers['*'] ?? 0.0);
+        final adjustedPrice =
+            max(0.01, incoming.price * (1.0 + modifier));
+        final adjustedLow =
+            max(0.01, min(incoming.quarterLow * (1.0 + modifier), adjustedPrice));
+        final adjustedHigh =
+            max(incoming.quarterHigh * (1.0 + modifier), adjustedPrice);
+
+        final prevAsset = previousById[incoming.id];
+        final baseHistory = prevAsset != null && prevAsset.priceHistory.isNotEmpty
+            ? prevAsset.priceHistory
+            : (incoming.priceHistory.isNotEmpty
+                ? incoming.priceHistory
+                : <double>[incoming.previousPrice]);
+        final updatedHistory = List<double>.unmodifiable(
+          <double>[...baseHistory, adjustedPrice],
+        );
+
+        return incoming.copyWith(
+          price: adjustedPrice,
+          quarterLow: adjustedLow,
+          quarterHigh: adjustedHigh,
+          priceHistory: updatedHistory,
+        );
+      }).toList(growable: false);
+
+      if (effectivePhaseOverride != null) {
+        _marketEngine.setPhase(effectivePhaseOverride);
+      }
+    } else {
+      _assets = _marketEngine.simulateNextQuarter(
+        _assets,
+        overridePhase: effectivePhaseOverride,
+        macroModifiers: macroModifiers,
+      );
+    }
+
+    final assetsMap = _assetsById();
+
+    // Step 1c: Evaluate Futures liquidations and apply quarterly funding fees.
+    final futuresStep = _futuresEngine.processQuarter(
+      positions: _player.futuresPositions,
+      assetsById: assetsMap,
+    );
+
+    var cash = _player.cash;
+    final salary = _player.quarterlySalary;
+    var expenses = _player.essentialExpenses;
+    var yearlyRealizedProfit =
+        _player.yearlyRealizedProfit + futuresStep.realizedPnlFromLiquidations;
+    var totalTaxPaid = _player.totalTaxPaid;
+
+    // Step 2: Add quarterly salary + passive income, subtract essential expenses & loan interest.
+    final passiveIncome = _calculatePassiveIncome(_player.holdings, assetsMap);
+    final loanInterestPaid = _loanEngine.calculateQuarterlyInterest(
+      loans: loans,
+      investmentAnnualRate: investmentRate,
+    );
+
+    cash += salary + passiveIncome - expenses - loanInterestPaid;
+
+    // Step 3: Q4 annual capital gains tax (15% if > 0) and inflation (+4% essential expenses).
+    var taxPaidThisQuarter = 0.0;
+    if (wasQ4) {
+      if (yearlyRealizedProfit > 0) {
+        taxPaidThisQuarter = yearlyRealizedProfit * capitalGainsTaxRate;
+        cash -= taxPaidThisQuarter;
+        totalTaxPaid += taxPaidThisQuarter;
+      }
+      yearlyRealizedProfit = 0.0;
+      expenses = expenses * (1.0 + annualInflationRate);
+    }
+
+    // Step 4a: Auto Emergency rescue loan if cash < 0 (when enabled).
+    var emergencyLoanTaken = 0.0;
+    if (cash < 0 && autoEmergencyLoan) {
+      final rescue = _loanEngine.applyEmergencyRescue(
+        loans: loans,
+        currentCash: cash,
+        investmentAnnualRate: investmentRate,
+      );
+      loans = rescue.loans;
+      emergencyLoanTaken = rescue.borrowedAmount;
+      cash = rescue.resultingCash;
+    }
+
+    // Step 4b: Check victory or defeat conditions.
+    // Quarterly loan interest is included in total quarterly expenses (raises the retirement bar).
+    final updatedLoanInterest = _loanEngine.calculateQuarterlyInterest(
+      loans: loans,
+      investmentAnnualRate: investmentRate,
+    );
+    final totalExpensesForRetirement = expenses + updatedLoanInterest;
+
+    var status = GameStatus.playing;
+    var reason = GameOverReason.none;
+
+    if (passiveIncome >= totalExpensesForRetirement) {
+      status = GameStatus.won;
+      reason = GameOverReason.financialFreedom;
+    } else {
+      final updatedSpotValue = _calculateSpotValue(_player.holdings, assetsMap);
+      final updatedFuturesEquity = _calculateFuturesEquity(
+        futuresStep.survivingPositions,
+        assetsMap,
+      );
+      final sellableAssets = updatedSpotValue + updatedFuturesEquity;
+      final updatedLoanDebt =
+          loans.fold<double>(0.0, (sum, loan) => sum + loan.principal);
+      final liquidatableNetWorth = cash + sellableAssets - updatedLoanDebt;
+      final remainingEmergency =
+          _loanEngine.remainingLimit(loans, LoanType.emergency);
+
+      final isBankrupt = autoEmergencyLoan
+          ? (cash < 0 &&
+              remainingEmergency <= 1e-6 &&
+              sellableAssets < -cash - 1e-6)
+          : (cash < 0 && liquidatableNetWorth < 0);
+
+      if (isBankrupt) {
+        status = GameStatus.lost;
+        reason = GameOverReason.bankruptcy;
+      } else if (resolvedQuarter >= _player.maxQuarters) {
+        status = GameStatus.lost;
+        reason = GameOverReason.timeExpired;
+      }
+    }
+
+    // Step 5: Draw 1 Life Event card after cashflow if still playing.
+    GameEvent? lifeEvent;
+    if (status == GameStatus.playing) {
+      lifeEvent = forcedLifeEvent ??
+          (forcedEvent != null && forcedEvent.type == EventType.life
+              ? forcedEvent
+              : null);
+      if (lifeEvent == null && enableRandomEvents && _lifeEvents.isNotEmpty) {
+        lifeEvent = _lifeEvents[_random.nextInt(_lifeEvents.length)];
+      }
+    }
+
+    final nextQuarterIndex =
+        status == GameStatus.playing ? resolvedQuarter + 1 : resolvedQuarter;
+
+    final summary = QuarterSummary(
+      resolvedQuarter: resolvedQuarter,
+      marketPhase: _marketEngine.currentPhase,
+      salaryReceived: salary,
+      passiveIncomeReceived: passiveIncome,
+      expensesPaid: wasQ4 ? expenses / (1.0 + annualInflationRate) : expenses,
+      loanPaymentsPaid: loanInterestPaid,
+      taxPaid: taxPaidThisQuarter,
+      fundingFeesPaid: futuresStep.totalFundingFeesCharged,
+      liquidatedCount: futuresStep.liquidatedPositions.length,
+      inflationApplied: wasQ4,
+      emergencyLoanTaken: emergencyLoanTaken,
+      macroEvent: macroEvent,
+      event: lifeEvent,
+    );
+
+    _player = _player.copyWith(
+      currentQuarter: nextQuarterIndex,
+      cash: cash,
+      essentialExpenses: expenses,
+      actionPoints: _player.maxActionPoints,
+      yearlyRealizedProfit: yearlyRealizedProfit,
+      totalTaxPaid: totalTaxPaid,
+      investmentLoanAnnualRate: investmentRate,
+      futuresPositions: futuresStep.survivingPositions,
+      loans: loans,
+      status: status,
+      gameOverReason: reason,
+      currentMacroEvent: macroEvent,
+      clearCurrentMacroEvent: macroEvent == null,
+      pendingLifeEvent: lifeEvent,
+      clearPendingLifeEvent: lifeEvent == null,
+      lastQuarterSummary: summary,
+    );
+
+    notifyListeners();
+  }
+
+  /// Resets the game back to Year 1 Q1 with fresh initial assets and player state.
+  void resetGame() {
+    _positionCounter = 0;
+    _marketEngine.setPhase(MarketPhase.bull);
+    _assets = createInitialAssets();
+    _player = const PlayerState();
+    notifyListeners();
+  }
+
+  Map<String, Asset> _assetsById() =>
+      {for (final asset in _assets) asset.id: asset};
+
+  double _calculatePassiveIncome(
+    Map<String, SpotHolding> holdings,
+    Map<String, Asset> assetsMap,
+  ) {
+    var total = 0.0;
+    for (final holding in holdings.values) {
+      final asset = assetsMap[holding.assetId];
+      if (asset != null) {
+        total += holding.quantity * asset.price * asset.quarterlyYield;
+      }
+    }
+    return total;
+  }
+
+  double _calculateSpotValue(
+    Map<String, SpotHolding> holdings,
+    Map<String, Asset> assetsMap,
+  ) {
+    var total = 0.0;
+    for (final holding in holdings.values) {
+      final asset = assetsMap[holding.assetId];
+      if (asset != null) {
+        total += holding.quantity * asset.price;
+      }
+    }
+    return total;
+  }
+
+  double _calculateFuturesEquity(
+    List<FuturesPosition> positions,
+    Map<String, Asset> assetsMap,
+  ) {
+    var total = 0.0;
+    for (final pos in positions) {
+      final asset = assetsMap[pos.assetId];
+      if (asset != null) {
+        total += max(0.0, pos.equity(asset.price));
+      }
+    }
+    return total;
+  }
+}

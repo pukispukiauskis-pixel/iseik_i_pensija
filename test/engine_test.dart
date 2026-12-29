@@ -1,0 +1,609 @@
+import 'dart:math';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:iseik_i_pensija/data/data.dart';
+import 'package:iseik_i_pensija/engine/engine.dart';
+import 'package:iseik_i_pensija/models/models.dart';
+
+void main() {
+  group('MarketEngine', () {
+    test('Markov transition probabilities sum to 1.0 for every phase', () {
+      for (final entry in MarketEngine.transitionMatrix.entries) {
+        final sum = entry.value.values.fold<double>(0.0, (a, b) => a + b);
+        expect(sum, closeTo(1.0, 1e-9), reason: 'Phase ${entry.key}');
+      }
+    });
+
+    test('simulateNextQuarter always generates valid quarterLow and quarterHigh wicks', () {
+      final engine = MarketEngine(random: Random(42));
+      var assets = createInitialAssets();
+
+      for (final phase in MarketPhase.values) {
+        assets = engine.simulateNextQuarter(assets, overridePhase: phase);
+        expect(engine.currentPhase, phase);
+
+        for (final asset in assets) {
+          final bodyLow = min(asset.previousPrice, asset.price);
+          final bodyHigh = max(asset.previousPrice, asset.price);
+
+          expect(asset.price, greaterThan(0.0));
+          expect(asset.quarterLow, lessThanOrEqualTo(bodyLow));
+          expect(asset.quarterHigh, greaterThanOrEqualTo(bodyHigh));
+          expect(asset.quarterLow, lessThan(asset.quarterHigh));
+        }
+      }
+    });
+  });
+
+  group('FuturesEngine - Liquidation & Funding', () {
+    const futuresEngine = FuturesEngine();
+
+    Asset sampleAsset({
+      double price = 1000.0,
+      double? quarterLow,
+      double? quarterHigh,
+    }) {
+      return Asset(
+        id: 'reit_fund',
+        name: 'NT Nuomos fondas',
+        ticker: 'REIT',
+        assetClass: AssetClass.realEstateFund,
+        price: price,
+        previousPrice: 1000.0,
+        quarterLow: quarterLow ?? price,
+        quarterHigh: quarterHigh ?? price,
+        beta: 0.7,
+        volatility: 0.04,
+        quarterlyYield: 0.018,
+        yieldLabel: 'Nuomos grąža',
+      );
+    }
+
+    test('calculates Long and Short liquidation prices and 0.06% open fee accurately', () {
+      final asset = sampleAsset(price: 1000.0);
+
+      // 10x leverage with 100 EUR margin => 1000 EUR notional, qty = 1.0, MMR = 0.5% => MM = 5 EUR.
+      // Long liq = 1000 - (100 - 5) / 1 = 905.0
+      final longOpen = futuresEngine.openPosition(
+        id: 'long_1',
+        asset: asset,
+        side: PositionSide.long,
+        margin: 100.0,
+        leverage: 10,
+        openedQuarter: 1,
+      );
+      expect(longOpen.openFee, closeTo(0.60, 1e-9));
+      expect(longOpen.totalCashRequired, closeTo(100.60, 1e-9));
+      expect(longOpen.position.liquidationPrice, closeTo(905.0, 1e-9));
+
+      // Short liq = 1000 + (100 - 5) / 1 = 1095.0
+      final shortOpen = futuresEngine.openPosition(
+        id: 'short_1',
+        asset: asset,
+        side: PositionSide.short,
+        margin: 100.0,
+        leverage: 10,
+        openedQuarter: 1,
+      );
+      expect(shortOpen.openFee, closeTo(0.60, 1e-9));
+      expect(shortOpen.position.liquidationPrice, closeTo(1095.0, 1e-9));
+    });
+
+    test('liquidates Long position via quarterLow wick even if closing price recovers', () {
+      final asset = sampleAsset(price: 1000.0);
+      final longPos = futuresEngine
+          .openPosition(
+            id: 'long_wick',
+            asset: asset,
+            side: PositionSide.long,
+            margin: 100.0,
+            leverage: 10,
+            openedQuarter: 1,
+          )
+          .position;
+
+      // Closing price recovered to 980, but intra-quarter spike dropped to 900 <= 905.
+      final nextAsset = sampleAsset(
+        price: 980.0,
+        quarterLow: 900.0,
+        quarterHigh: 1020.0,
+      );
+
+      final result = futuresEngine.processQuarter(
+        positions: [longPos],
+        assetsById: {nextAsset.id: nextAsset},
+      );
+
+      expect(result.survivingPositions, isEmpty);
+      expect(result.liquidatedPositions, hasLength(1));
+      expect(result.liquidatedPositions.first.id, 'long_wick');
+      expect(
+        result.realizedPnlFromLiquidations,
+        closeTo(-(longPos.initialMargin + longPos.openFee), 1e-9),
+      );
+    });
+
+    test('liquidates Short position via quarterHigh wick even if closing price drops back', () {
+      final asset = sampleAsset(price: 1000.0);
+      final shortPos = futuresEngine
+          .openPosition(
+            id: 'short_wick',
+            asset: asset,
+            side: PositionSide.short,
+            margin: 100.0,
+            leverage: 10,
+            openedQuarter: 1,
+          )
+          .position;
+
+      // Closing price returned to 1010, but intra-quarter spike hit 1100 >= 1095.
+      final nextAsset = sampleAsset(
+        price: 1010.0,
+        quarterLow: 990.0,
+        quarterHigh: 1100.0,
+      );
+
+      final result = futuresEngine.processQuarter(
+        positions: [shortPos],
+        assetsById: {nextAsset.id: nextAsset},
+      );
+
+      expect(result.survivingPositions, isEmpty);
+      expect(result.liquidatedPositions, hasLength(1));
+      expect(result.liquidatedPositions.first.id, 'short_wick');
+    });
+
+    test('deducts 1.5% quarterly funding fee from margin and tightens dynamic liquidation price', () {
+      final asset = sampleAsset(price: 1000.0);
+      final longPos = futuresEngine
+          .openPosition(
+            id: 'long_fund',
+            asset: asset,
+            side: PositionSide.long,
+            margin: 100.0,
+            leverage: 10,
+            openedQuarter: 1,
+          )
+          .position;
+      final shortPos = futuresEngine
+          .openPosition(
+            id: 'short_fund',
+            asset: asset,
+            side: PositionSide.short,
+            margin: 100.0,
+            leverage: 10,
+            openedQuarter: 1,
+          )
+          .position;
+
+      // Safe flat quarter (no wick touches 905 or 1095).
+      final calmAsset = sampleAsset(
+        price: 1000.0,
+        quarterLow: 960.0,
+        quarterHigh: 1040.0,
+      );
+
+      final result = futuresEngine.processQuarter(
+        positions: [longPos, shortPos],
+        assetsById: {calmAsset.id: calmAsset},
+      );
+
+      expect(result.liquidatedPositions, isEmpty);
+      expect(result.survivingPositions, hasLength(2));
+
+      // Funding fee = 1.5% of 1000 notional = 15 EUR per position.
+      expect(result.totalFundingFeesCharged, closeTo(30.0, 1e-9));
+
+      final updatedLong =
+          result.survivingPositions.firstWhere((p) => p.id == 'long_fund');
+      final updatedShort =
+          result.survivingPositions.firstWhere((p) => p.id == 'short_fund');
+
+      // Margin drops from 100 -> 85.
+      expect(updatedLong.margin, closeTo(85.0, 1e-9));
+      expect(updatedLong.totalFundingPaid, closeTo(15.0, 1e-9));
+      // Long liq moves UP: 1000 - (85 - 5) / 1 = 920.0 (was 905.0).
+      expect(updatedLong.liquidationPrice, closeTo(920.0, 1e-9));
+
+      // Short margin drops from 100 -> 85.
+      expect(updatedShort.margin, closeTo(85.0, 1e-9));
+      // Short liq moves DOWN: 1000 + (85 - 5) / 1 = 1080.0 (was 1095.0).
+      expect(updatedShort.liquidationPrice, closeTo(1080.0, 1e-9));
+    });
+  });
+
+  group('GameController - Q4 Tax, Inflation, Win & Loss', () {
+    List<Asset> flatAssets(List<Asset> current) {
+      return current
+          .map(
+            (a) => a.copyWith(
+              previousPrice: a.price,
+              quarterLow: a.price,
+              quarterHigh: a.price,
+            ),
+          )
+          .toList();
+    }
+
+    test('applies Q4 +4% inflation and 15% capital gains tax on positive yearly realized profit', () {
+      // Start at Year 1 Q4 with 2,000 EUR realized profit already booked this year.
+      final controller = GameController(
+        initialPlayer: const PlayerState(
+          currentQuarter: 4,
+          cash: 10000.0,
+          quarterlySalary: 4500.0,
+          essentialExpenses: 3000.0,
+          yearlyRealizedProfit: 2000.0,
+        ),
+        enableRandomEvents: false,
+      );
+
+      controller.nextQuarter(customNextAssets: flatAssets(controller.assets));
+
+      // Cash: 10000 + 4500 (salary) - 3000 (expenses) - 300 (15% of 2000) = 11200.
+      expect(controller.player.cash, closeTo(11200.0, 1e-9));
+      expect(controller.player.totalTaxPaid, closeTo(300.0, 1e-9));
+      expect(controller.player.yearlyRealizedProfit, closeTo(0.0, 1e-9));
+
+      // Essential expenses inflated by +4%: 3000 * 1.04 = 3120.
+      expect(controller.player.essentialExpenses, closeTo(3120.0, 1e-9));
+      expect(controller.player.currentQuarter, 5);
+      expect(controller.player.currentYear, 2);
+      expect(controller.player.quarterInYear, 1);
+      expect(controller.player.lastQuarterSummary?.taxPaid, closeTo(300.0, 1e-9));
+      expect(controller.player.lastQuarterSummary?.inflationApplied, isTrue);
+    });
+
+    test('does not charge tax in Q4 when yearly realized profit is negative or zero', () {
+      final controller = GameController(
+        initialPlayer: const PlayerState(
+          currentQuarter: 4,
+          cash: 5000.0,
+          quarterlySalary: 4500.0,
+          essentialExpenses: 3000.0,
+          yearlyRealizedProfit: -1500.0,
+        ),
+        enableRandomEvents: false,
+      );
+
+      controller.nextQuarter(customNextAssets: flatAssets(controller.assets));
+
+      // Cash: 5000 + 4500 - 3000 - 0 tax = 6500.
+      expect(controller.player.cash, closeTo(6500.0, 1e-9));
+      expect(controller.player.totalTaxPaid, closeTo(0.0, 1e-9));
+      expect(controller.player.yearlyRealizedProfit, closeTo(0.0, 1e-9));
+      expect(controller.player.essentialExpenses, closeTo(3120.0, 1e-9));
+    });
+
+    test('does not apply tax or inflation during Q1-Q3', () {
+      final controller = GameController(
+        initialPlayer: const PlayerState(
+          currentQuarter: 1,
+          cash: 5000.0,
+          quarterlySalary: 4500.0,
+          essentialExpenses: 3000.0,
+          yearlyRealizedProfit: 1000.0,
+        ),
+        enableRandomEvents: false,
+      );
+
+      controller.nextQuarter(customNextAssets: flatAssets(controller.assets));
+
+      expect(controller.player.cash, closeTo(6500.0, 1e-9));
+      expect(controller.player.essentialExpenses, closeTo(3000.0, 1e-9));
+      expect(controller.player.yearlyRealizedProfit, closeTo(1000.0, 1e-9));
+      expect(controller.player.totalTaxPaid, closeTo(0.0, 1e-9));
+      expect(controller.player.currentQuarter, 2);
+    });
+
+    test('triggers victory when quarterly passive income reaches or exceeds essential expenses', () {
+      // NT Nuomos fondas: price 1000 EUR, quarterlyYield 1.8% => 18 EUR per unit per quarter.
+      // Holding 170 units generates 3,060 EUR passive income >= 3,000 EUR expenses.
+      final controller = GameController(
+        initialPlayer: const PlayerState(
+          currentQuarter: 5,
+          cash: 5000.0,
+          quarterlySalary: 4500.0,
+          essentialExpenses: 3000.0,
+          holdings: {
+            'reit_fund': SpotHolding(
+              assetId: 'reit_fund',
+              quantity: 170.0,
+              averageBuyPrice: 1000.0,
+            ),
+          },
+        ),
+        enableRandomEvents: false,
+      );
+
+      expect(controller.quarterlyPassiveIncome, closeTo(3060.0, 1e-9));
+      controller.nextQuarter(customNextAssets: flatAssets(controller.assets));
+
+      expect(controller.player.status, GameStatus.won);
+      expect(controller.player.gameOverReason, GameOverReason.financialFreedom);
+      expect(controller.player.isGameOver, isTrue);
+    });
+
+    test('triggers defeat when reaching end of quarter 40 without financial freedom', () {
+      final controller = GameController(
+        initialPlayer: const PlayerState(
+          currentQuarter: 40,
+          cash: 5000.0,
+          quarterlySalary: 4500.0,
+          essentialExpenses: 3000.0,
+        ),
+        enableRandomEvents: false,
+      );
+
+      controller.nextQuarter(customNextAssets: flatAssets(controller.assets));
+
+      expect(controller.player.status, GameStatus.lost);
+      expect(controller.player.gameOverReason, GameOverReason.timeExpired);
+    });
+
+    test('triggers bankruptcy defeat on unrecoverable negative balance', () {
+      final controller = GameController(
+        initialPlayer: const PlayerState(
+          currentQuarter: 1,
+          cash: -2000.0,
+          quarterlySalary: 1000.0,
+          essentialExpenses: 3000.0,
+        ),
+        enableRandomEvents: false,
+      );
+
+      controller.nextQuarter(customNextAssets: flatAssets(controller.assets));
+
+      expect(controller.player.cash, lessThan(0));
+      expect(controller.player.status, GameStatus.lost);
+      expect(controller.player.gameOverReason, GameOverReason.bankruptcy);
+    });
+
+    test('spot sell records realized profit which is taxed 15% in Q4', () {
+      final controller = GameController(
+        initialPlayer: const PlayerState(
+          currentQuarter: 4,
+          cash: 5000.0,
+          quarterlySalary: 4500.0,
+          essentialExpenses: 3000.0,
+          holdings: {
+            'sp500_etf': SpotHolding(
+              assetId: 'sp500_etf',
+              quantity: 10.0,
+              averageBuyPrice: 300.0, // Current price is 400 => +1000 profit
+            ),
+          },
+        ),
+        enableRandomEvents: false,
+      );
+
+      final err = controller.sellSpotAll(assetId: 'sp500_etf');
+      expect(err, isNull);
+      expect(controller.player.yearlyRealizedProfit, closeTo(1000.0, 1e-9));
+      // Cash after selling 10 units @ 400 = 5000 + 4000 = 9000.
+      expect(controller.player.cash, closeTo(9000.0, 1e-9));
+
+      controller.nextQuarter(customNextAssets: flatAssets(controller.assets));
+      // Cash: 9000 + 4500 - 3000 - 150 (15% of 1000) = 10350.
+      expect(controller.player.cash, closeTo(10350.0, 1e-9));
+      expect(controller.player.totalTaxPaid, closeTo(150.0, 1e-9));
+    });
+  });
+
+  group('Phase 2 - Price History, Loans, Macro & Life Events', () {
+    List<Asset> flatAssets(List<Asset> current) {
+      return current
+          .map(
+            (a) => a.copyWith(
+              previousPrice: a.price,
+              quarterLow: a.price,
+              quarterHigh: a.price,
+            ),
+          )
+          .toList();
+    }
+
+    test('events deck contains at least 16 cards (8 Macro + 8 Life)', () {
+      final macros = createMacroEvents();
+      final lifes = createLifeEvents();
+      expect(macros.length, greaterThanOrEqualTo(8));
+      expect(lifes.length, greaterThanOrEqualTo(8));
+      expect(macros.every((e) => e.type == EventType.macro), isTrue);
+      expect(lifes.every((e) => e.type == EventType.life), isTrue);
+      expect(lifes.where((e) => e.isChoiceCard).length, greaterThanOrEqualTo(2));
+    });
+
+    test('priceHistory records initial price and appends closing prices after each quarter', () {
+      final controller = GameController(
+        marketEngine: MarketEngine(random: Random(7)),
+        enableRandomEvents: false,
+      );
+
+      final initialSpy = controller.assetById('sp500_etf')!;
+      expect(initialSpy.priceHistory, [400.0]);
+
+      controller.nextQuarter();
+      final afterQ1 = controller.assetById('sp500_etf')!;
+      expect(afterQ1.priceHistory, hasLength(2));
+      expect(afterQ1.priceHistory.first, 400.0);
+      expect(afterQ1.priceHistory.last, closeTo(afterQ1.price, 1e-9));
+
+      controller.nextQuarter();
+      final afterQ2 = controller.assetById('sp500_etf')!;
+      expect(afterQ2.priceHistory, hasLength(3));
+      expect(afterQ2.priceHistory[0], 400.0);
+      expect(afterQ2.priceHistory[1], closeTo(afterQ1.price, 1e-9));
+      expect(afterQ2.priceHistory[2], closeTo(afterQ2.price, 1e-9));
+    });
+
+    test('loan interest is deducted quarterly and increases total expenses (delays victory)', () {
+      // REIT holds 170 units @ 1000 EUR, 1.8% yield => 3,060 EUR passive income.
+      // Base essential expenses = 3,000 EUR (would normally win!).
+      // Borrowing 10,000 EUR investment loan @ 6% APR => 10000 * 0.06 / 4 = 150 EUR quarterly interest.
+      // Total expenses become 3,150 EUR > 3,060 EUR passive income => victory is delayed!
+      final controller = GameController(
+        initialPlayer: const PlayerState(
+          currentQuarter: 1,
+          cash: 5000.0,
+          quarterlySalary: 4500.0,
+          essentialExpenses: 3000.0,
+          holdings: {
+            'reit_fund': SpotHolding(
+              assetId: 'reit_fund',
+              quantity: 170.0,
+              averageBuyPrice: 1000.0,
+            ),
+          },
+        ),
+        enableRandomEvents: false,
+      );
+
+      final borrowErr = controller.borrowLoan(
+        type: LoanType.investment,
+        amount: 10000.0,
+      );
+      expect(borrowErr, isNull);
+      expect(controller.player.cash, closeTo(15000.0, 1e-9));
+      expect(controller.quarterlyLoanInterest, closeTo(150.0, 1e-9));
+      expect(controller.totalQuarterlyExpenses, closeTo(3150.0, 1e-9));
+
+      controller.nextQuarter(customNextAssets: flatAssets(controller.assets));
+
+      // Should NOT have won because 3,060 < 3,150!
+      expect(controller.player.status, GameStatus.playing);
+      // Cash: 15000 + 4500 (salary) + 3060 (passive) - 3000 (expenses) - 150 (interest) = 19410.
+      expect(controller.player.cash, closeTo(19410.0, 1e-9));
+      expect(controller.player.lastQuarterSummary?.loanPaymentsPaid,
+          closeTo(150.0, 1e-9));
+
+      // Repay full loan without penalty -> retirement threshold drops back to 3,000 EUR -> wins next quarter!
+      final repayErr = controller.repayLoan(
+        type: LoanType.investment,
+        amount: 10000.0,
+      );
+      expect(repayErr, isNull);
+      expect(controller.player.totalLoanDebt, closeTo(0.0, 1e-9));
+      expect(controller.totalQuarterlyExpenses, closeTo(3000.0, 1e-9));
+
+      controller.nextQuarter(customNextAssets: flatAssets(controller.assets));
+      expect(controller.player.status, GameStatus.won);
+      expect(controller.player.gameOverReason, GameOverReason.financialFreedom);
+    });
+
+    test('emergency rescue loan covers negative cash up to 10,000 EUR and triggers bankruptcy once exhausted', () {
+      final controller = GameController(
+        initialPlayer: const PlayerState(
+          currentQuarter: 1,
+          cash: 500.0,
+          quarterlySalary: 1000.0,
+          essentialExpenses: 3000.0,
+        ),
+        enableRandomEvents: false,
+        autoEmergencyLoan: true,
+      );
+
+      // Quarter 1 cashflow: 500 + 1000 - 3000 = -1500 -> rescue loan borrows 1500 @ 18% APR.
+      controller.nextQuarter(customNextAssets: flatAssets(controller.assets));
+      expect(controller.player.status, GameStatus.playing);
+      expect(controller.player.cash, closeTo(0.0, 1e-9));
+      expect(controller.player.emergencyLoanBalance, closeTo(1500.0, 1e-9));
+
+      // Now max out the 10,000 EUR emergency limit with zero assets and force negative cash.
+      final bankruptController = GameController(
+        initialPlayer: PlayerState(
+          currentQuarter: 2,
+          cash: 0.0,
+          quarterlySalary: 1000.0,
+          essentialExpenses: 3000.0,
+          loans: const [
+            Loan(
+              id: 'loan_emergency',
+              type: LoanType.emergency,
+              title: 'Greitoji / gelbėjimosi paskola',
+              principal: 10000.0,
+              annualInterestRate: 0.18,
+              maxLimit: 10000.0,
+            ),
+          ],
+        ),
+        enableRandomEvents: false,
+        autoEmergencyLoan: true,
+      );
+
+      bankruptController.nextQuarter(
+        customNextAssets: flatAssets(bankruptController.assets),
+      );
+      expect(bankruptController.player.status, GameStatus.lost);
+      expect(bankruptController.player.gameOverReason, GameOverReason.bankruptcy);
+    });
+
+    test('macro card changes asset price and investment loan interest rate', () {
+      final controller = GameController(enableRandomEvents: false);
+      controller.borrowLoan(type: LoanType.investment, amount: 10000.0);
+      expect(controller.player.investmentLoanAnnualRate, closeTo(0.06, 1e-9));
+
+      // Trigger "Centrinis bankas kelia palūkanas": +2% loan rate, -5% S&P 500 ETF.
+      final cbHike = createMacroEvents()
+          .firstWhere((e) => e.id == 'macro_cb_hike');
+
+      controller.nextQuarter(
+        customNextAssets: flatAssets(controller.assets),
+        forcedMacroEvent: cbHike,
+      );
+
+      // Investment loan rate rose from 6% -> 8%.
+      expect(controller.player.investmentLoanAnnualRate, closeTo(0.08, 1e-9));
+      expect(controller.quarterlyLoanInterest, closeTo(200.0, 1e-9));
+      // S&P 500 ETF dropped -5%: 400 * 0.95 = 380.
+      expect(controller.assetById('sp500_etf')!.price, closeTo(380.0, 1e-9));
+
+      // Trigger "Kripto ETF patvirtinimas": +25% BTC (50,000 -> 62,500).
+      final cryptoEtf = createMacroEvents()
+          .firstWhere((e) => e.id == 'macro_crypto_etf');
+
+      controller.nextQuarter(
+        customNextAssets: flatAssets(controller.assets),
+        forcedMacroEvent: cryptoEtf,
+      );
+      expect(controller.assetById('btc')!.price, closeTo(62500.0, 1e-9));
+    });
+
+    test('choice life event locks nextQuarter until resolved and updates cash and salary', () {
+      final controller = GameController(enableRandomEvents: false);
+      final trainingCard = createLifeEvents()
+          .firstWhere((e) => e.id == 'life_pro_training');
+
+      controller.nextQuarter(
+        customNextAssets: flatAssets(controller.assets),
+        forcedLifeEvent: trainingCard,
+      );
+
+      // Quarter advanced to 2 and life card is pending.
+      expect(controller.player.currentQuarter, 2);
+      expect(controller.player.hasPendingLifeEvent, isTrue);
+      expect(controller.player.pendingLifeEvent?.id, 'life_pro_training');
+
+      // Attempting nextQuarter while life event is pending must be ignored (locked).
+      controller.nextQuarter(customNextAssets: flatAssets(controller.assets));
+      expect(controller.player.currentQuarter, 2);
+
+      final cashBeforeChoice = controller.player.cash; // 5000 + 4500 - 3000 = 6500
+      final salaryBeforeChoice = controller.player.quarterlySalary; // 4500
+
+      // Choose "Apmokėti mokymus (-1 200 €, +300 € ketv. atlyginimui, -10% energijos)".
+      final err = controller.resolveLifeEvent(choiceId: 'pay_training');
+      expect(err, isNull);
+      expect(controller.player.hasPendingLifeEvent, isFalse);
+      expect(controller.player.cash, closeTo(cashBeforeChoice - 1200.0, 1e-9));
+      expect(
+        controller.player.quarterlySalary,
+        closeTo(salaryBeforeChoice + 300.0, 1e-9),
+      );
+      expect(controller.player.energy, 90);
+
+      // Now nextQuarter is unlocked and advances to quarter 3.
+      controller.nextQuarter(customNextAssets: flatAssets(controller.assets));
+      expect(controller.player.currentQuarter, 3);
+    });
+  });
+}

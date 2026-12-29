@@ -1,0 +1,70 @@
+import 'dart:math';
+
+import 'package:fl_chart/fl_chart.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:iseik_i_pensija/engine/engine.dart';
+import 'package:iseik_i_pensija/ui/app_theme.dart';
+import 'package:iseik_i_pensija/ui/dashboard_screen.dart';
+import 'package:material_ui/material_ui.dart';
+
+void main() {
+  testWidgets(
+    'DashboardScreen renders Bank/Loans, fl_chart modal, Macro news, and locks nextQuarter on Life Event',
+    (WidgetTester tester) async {
+      // Narrow Android viewport first (360x800).
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final controller = GameController(
+        marketEngine: MarketEngine(random: Random(12)),
+        enableRandomEvents: true,
+        autoEmergencyLoan: true,
+        random: Random(12),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: DashboardScreen(controller: controller),
+        ),
+      );
+
+      expect(find.text('Išeik į pensiją per 10 metų'), findsOneWidget);
+      expect(find.textContaining('Metai 1 • Q1'), findsOneWidget);
+      expect(find.text('Bankas / Paskolos'), findsOneWidget);
+
+      // Tap S&P 500 ETF card to open the fl_chart LineChart modal.
+      await tester.tap(find.text('S&P 500 ETF'));
+      await tester.pumpAndSettle();
+      expect(find.byType(LineChart), findsOneWidget);
+      await tester.tap(find.text('Uždaryti'));
+      await tester.pumpAndSettle();
+
+      // Advance quarter -> Macro news appears and Life Event AlertDialog opens.
+      await tester.tap(find.textContaining('Kitas ketvirtis'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('GYVENIMO ĮVYKIS'), findsOneWidget);
+      expect(controller.player.hasPendingLifeEvent, isTrue);
+
+      // Resolve the Life Event via the first button inside the AlertDialog.
+      final dialogButton = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(FilledButton),
+      );
+      await tester.tap(dialogButton.first);
+      await tester.pumpAndSettle();
+
+      expect(controller.player.hasPendingLifeEvent, isFalse);
+      expect(find.text('Šio ketvirčio naujiena'), findsOneWidget);
+      expect(find.textContaining('Metai 1 • Q2'), findsOneWidget);
+      expect(find.textContaining('Kitas ketvirtis'), findsOneWidget);
+
+      // Verify wide Windows desktop viewport (1280x800) with zero layout errors.
+      tester.view.physicalSize = const Size(1280, 800);
+      await tester.pumpAndSettle();
+      expect(find.text('Bankas / Paskolos'), findsOneWidget);
+    },
+  );
+}
