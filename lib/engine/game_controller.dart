@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -8,13 +9,16 @@ import '../models/models.dart';
 import 'futures_engine.dart';
 import 'loan_engine.dart';
 import 'market_engine.dart';
+import 'storage_service.dart';
 
-/// Central ChangeNotifier orchestrating game state, trading, loans, events, and quarterly simulation.
+/// Central ChangeNotifier orchestrating game state, trading, loans, events,
+/// player activities, burnout penalties, and auto-save persistence.
 class GameController extends ChangeNotifier {
   GameController({
     MarketEngine? marketEngine,
     FuturesEngine? futuresEngine,
     LoanEngine? loanEngine,
+    this.storageService,
     List<Asset>? initialAssets,
     PlayerState? initialPlayer,
     List<GameEvent>? macroEvents,
@@ -40,6 +44,7 @@ class GameController extends ChangeNotifier {
   final MarketEngine _marketEngine;
   final FuturesEngine _futuresEngine;
   final LoanEngine _loanEngine;
+  final StorageService? storageService;
   final List<GameEvent> _macroEvents;
   final List<GameEvent> _lifeEvents;
   final Random _random;
@@ -53,6 +58,7 @@ class GameController extends ChangeNotifier {
   List<Asset> _assets;
   PlayerState _player;
   int _positionCounter = 0;
+  Future<void> _persistQueue = Future<void>.value();
 
   PlayerState get player => _player;
   List<Asset> get assets => List<Asset>.unmodifiable(_assets);
@@ -60,6 +66,57 @@ class GameController extends ChangeNotifier {
   MarketEngine get marketEngine => _marketEngine;
   FuturesEngine get futuresEngine => _futuresEngine;
   LoanEngine get loanEngine => _loanEngine;
+
+  /// Builds a serializable snapshot of the complete game state.
+  GameSnapshot createSnapshot() {
+    return GameSnapshot(
+      player: _player,
+      assets: List<Asset>.unmodifiable(_assets),
+      marketPhase: _marketEngine.currentPhase,
+      positionCounter: _positionCounter,
+    );
+  }
+
+  /// Restores the controller state from a previously saved [GameSnapshot].
+  void restoreSnapshot(GameSnapshot snapshot) {
+    _player = snapshot.player;
+    _assets = List<Asset>.from(snapshot.assets);
+    _marketEngine.setPhase(snapshot.marketPhase);
+    _positionCounter = snapshot.positionCounter;
+    notifyListeners();
+  }
+
+  /// Loads any previously saved game from [StorageService] if available.
+  Future<bool> loadSavedGame() async {
+    final storage = storageService;
+    if (storage == null) return false;
+    final snapshot = await storage.loadGame();
+    if (snapshot == null || snapshot.assets.isEmpty) {
+      return false;
+    }
+    restoreSnapshot(snapshot);
+    return true;
+  }
+
+  /// Explicitly saves the current game snapshot via [StorageService] in strict FIFO order.
+  Future<void> saveGame() {
+    final storage = storageService;
+    if (storage == null) return Future<void>.value();
+    return _enqueuePersist(() => storage.saveGame(createSnapshot()));
+  }
+
+  void _triggerAutoSave() {
+    final storage = storageService;
+    if (storage == null) return;
+    unawaited(_enqueuePersist(() => storage.saveGame(createSnapshot())));
+  }
+
+  Future<void> _enqueuePersist(Future<void> Function() operation) {
+    _persistQueue = _persistQueue
+        .catchError((_) {})
+        .then((_) => operation());
+    return _persistQueue;
+  }
 
   /// Returns an asset by [id], or null if not found.
   Asset? assetById(String id) {
@@ -126,6 +183,49 @@ class GameController extends ChangeNotifier {
   /// Total player net worth (cash + spot portfolio + futures equity - loan debt).
   double get netWorth =>
       _player.cash + totalSpotValue + totalFuturesEquity - _player.totalLoanDebt;
+
+  /// Checks whether the player can currently execute [actionType].
+  bool canPerformPlayerAction(PlayerActionType actionType) {
+    if (_player.isGameOver || _player.hasPendingLifeEvent) return false;
+    final def = actionType.definition;
+    if (_player.actionPoints < def.actionPointCost) return false;
+    if (def.requiredCash > _player.cash + 1e-6) return false;
+    return true;
+  }
+
+  /// Executes one of the 4 quarterly player activities (consuming 1 action point).
+  /// Clamps energy strictly within 0..100 and auto-saves state.
+  /// Returns null on success or a Lithuanian error message on validation failure.
+  String? performPlayerAction(PlayerActionType actionType) {
+    if (_player.isGameOver) {
+      return 'Žaidimas jau baigėsi.';
+    }
+    if (_player.hasPendingLifeEvent) {
+      return 'Pirmiausia išspręskite aktyvų gyvenimo įvykį.';
+    }
+
+    final def = actionType.definition;
+    if (_player.actionPoints < def.actionPointCost) {
+      return 'Nebeliko veiksmų taškų šiam ketvirčiui.';
+    }
+    if (def.requiredCash > _player.cash + 1e-6) {
+      return 'Nepakanka grynųjų šiai veiklai.';
+    }
+
+    final updatedCash = _player.cash + def.cashDelta;
+    final updatedEnergy = (_player.energy + def.energyDelta).clamp(0, 100);
+    final updatedSalary = _player.quarterlySalary + def.salaryDelta;
+
+    _player = _player.copyWith(
+      cash: updatedCash,
+      energy: updatedEnergy,
+      quarterlySalary: updatedSalary,
+      actionPoints: _player.actionPoints - def.actionPointCost,
+    );
+    notifyListeners();
+    _triggerAutoSave();
+    return null;
+  }
 
   /// Buys spot units of [assetId] for a given EUR [amountEur].
   /// Returns null on success or a Lithuanian error message on validation failure.
@@ -202,6 +302,7 @@ class GameController extends ChangeNotifier {
           consumeActionPoint ? _player.actionPoints - 1 : _player.actionPoints,
     );
     notifyListeners();
+    _triggerAutoSave();
     return null;
   }
 
@@ -252,6 +353,7 @@ class GameController extends ChangeNotifier {
           consumeActionPoint ? _player.actionPoints - 1 : _player.actionPoints,
     );
     notifyListeners();
+    _triggerAutoSave();
     return null;
   }
 
@@ -324,6 +426,7 @@ class GameController extends ChangeNotifier {
           consumeActionPoint ? _player.actionPoints - 1 : _player.actionPoints,
     );
     notifyListeners();
+    _triggerAutoSave();
     return null;
   }
 
@@ -369,6 +472,7 @@ class GameController extends ChangeNotifier {
           consumeActionPoint ? _player.actionPoints - 1 : _player.actionPoints,
     );
     notifyListeners();
+    _triggerAutoSave();
     return null;
   }
 
@@ -398,6 +502,7 @@ class GameController extends ChangeNotifier {
       loans: result.loans,
     );
     notifyListeners();
+    _triggerAutoSave();
     return null;
   }
 
@@ -432,6 +537,7 @@ class GameController extends ChangeNotifier {
       loans: result.loans,
     );
     notifyListeners();
+    _triggerAutoSave();
     return null;
   }
 
@@ -511,17 +617,18 @@ class GameController extends ChangeNotifier {
       lastEvent: pending,
     );
     notifyListeners();
+    _triggerAutoSave();
     return null;
   }
 
   /// Executes the full quarterly turn sequence:
-  /// 1. Trigger Macro card -> update variable loan rates, market phase, prices, priceHistory ->
-  ///    evaluate Futures liquidations & apply funding fees.
+  /// 1. Evaluate burnout (energy < 20% => only 1 AP in the next quarter instead of 3) & Macro card ->
+  ///    update loan rates, market phase, prices, priceHistory -> Futures liquidations & funding fees.
   /// 2. Add quarterly salary + passive income, subtract essential expenses and quarterly loan interest.
   /// 3. If Q4: apply 15% tax on positive yearly realized profit and increase essential expenses by +4%.
   /// 4. Auto-apply Emergency loan if cash < 0 (when enabled) -> check victory (passive >= total expenses)
   ///    or defeat (bankruptcy / quarter 40).
-  /// 5. Draw 1 Life Event card (locks nextQuarter until player decides).
+  /// 5. Draw 1 Life Event card (locks nextQuarter until player decides) and auto-save.
   void nextQuarter({
     List<Asset>? customNextAssets,
     MarketPhase? overridePhase,
@@ -533,6 +640,12 @@ class GameController extends ChangeNotifier {
 
     final resolvedQuarter = _player.currentQuarter;
     final wasQ4 = _player.isQ4;
+
+    // Burnout check based on energy entering the new quarter (< 20% => 1 AP instead of 3).
+    final burnoutTriggered = _player.energy < PlayerState.burnoutEnergyThreshold;
+    final nextActionPoints = burnoutTriggered
+        ? PlayerState.burnoutActionPoints
+        : _player.maxActionPoints;
 
     // Step 1a: Determine Macro event card at the start of the quarter.
     GameEvent? macroEvent = forcedMacroEvent ??
@@ -650,7 +763,6 @@ class GameController extends ChangeNotifier {
     }
 
     // Step 4b: Check victory or defeat conditions.
-    // Quarterly loan interest is included in total quarterly expenses (raises the retirement bar).
     final updatedLoanInterest = _loanEngine.calculateQuarterlyInterest(
       loans: loans,
       investmentAnnualRate: investmentRate,
@@ -718,6 +830,7 @@ class GameController extends ChangeNotifier {
       liquidatedCount: futuresStep.liquidatedPositions.length,
       inflationApplied: wasQ4,
       emergencyLoanTaken: emergencyLoanTaken,
+      burnoutTriggered: burnoutTriggered,
       macroEvent: macroEvent,
       event: lifeEvent,
     );
@@ -726,7 +839,8 @@ class GameController extends ChangeNotifier {
       currentQuarter: nextQuarterIndex,
       cash: cash,
       essentialExpenses: expenses,
-      actionPoints: _player.maxActionPoints,
+      actionPoints: nextActionPoints,
+      isBurnedOut: burnoutTriggered,
       yearlyRealizedProfit: yearlyRealizedProfit,
       totalTaxPaid: totalTaxPaid,
       investmentLoanAnnualRate: investmentRate,
@@ -742,15 +856,20 @@ class GameController extends ChangeNotifier {
     );
 
     notifyListeners();
+    _triggerAutoSave();
   }
 
-  /// Resets the game back to Year 1 Q1 with fresh initial assets and player state.
-  void resetGame() {
+  /// Clears saved progress and resets the game back to Year 1 Q1 with fresh state.
+  Future<void> resetGame() async {
     _positionCounter = 0;
     _marketEngine.setPhase(MarketPhase.bull);
     _assets = createInitialAssets();
     _player = const PlayerState();
     notifyListeners();
+    final storage = storageService;
+    if (storage != null) {
+      await _enqueuePersist(storage.clearSave);
+    }
   }
 
   Map<String, Asset> _assetsById() =>

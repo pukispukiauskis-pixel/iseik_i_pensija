@@ -4,7 +4,8 @@ import '../../engine/game_controller.dart';
 import '../app_theme.dart';
 import '../formatters.dart';
 
-/// Top HUD bar showing game clock, market phase, cash, energy, AP, and retirement freedom bar.
+/// Top HUD bar showing game clock, market phase, cash, energy (with burnout risk alert),
+/// action points, and retirement freedom bar.
 class HudHeader extends StatelessWidget {
   const HudHeader({
     super.key,
@@ -22,6 +23,7 @@ class HudHeader extends StatelessWidget {
     final totalExpenses = controller.totalQuarterlyExpenses;
     final loanInterest = controller.quarterlyLoanInterest;
     final freedomPct = (controller.freedomRatio * 100.0).clamp(0.0, 999.0);
+    final isBurnoutRisk = player.isBurnoutRisk;
 
     return Card(
       child: Padding(
@@ -48,21 +50,19 @@ class HudHeader extends StatelessWidget {
                   valueColor:
                       player.cash >= 0 ? AppColors.profit : AppColors.loss,
                 ),
-                _HudPill(
-                  icon: Icons.bolt_rounded,
-                  label: 'Energija',
-                  value: '${player.energy}%',
-                  valueColor: player.energy >= 40
-                      ? AppColors.accent
-                      : AppColors.warning,
+                _EnergyHudPill(
+                  energy: player.energy,
+                  isBurnoutRisk: isBurnoutRisk,
                 ),
                 _HudPill(
                   icon: Icons.flash_on_rounded,
                   label: 'Veiksmai',
                   value: '${player.actionPoints}/${player.maxActionPoints}',
-                  valueColor: player.actionPoints > 0
-                      ? AppColors.textPrimary
-                      : AppColors.warning,
+                  valueColor: player.isBurnedOut
+                      ? AppColors.loss
+                      : (player.actionPoints > 0
+                          ? AppColors.textPrimary
+                          : AppColors.warning),
                 ),
                 _HudPill(
                   icon: Icons.pie_chart_rounded,
@@ -180,6 +180,74 @@ class HudHeader extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _EnergyHudPill extends StatelessWidget {
+  const _EnergyHudPill({
+    required this.energy,
+    required this.isBurnoutRisk,
+  });
+
+  final int energy;
+  final bool isBurnoutRisk;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = isBurnoutRisk
+        ? AppColors.loss
+        : (energy >= 40 ? AppColors.accent : AppColors.warning);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: isBurnoutRisk
+            ? AppColors.loss.withValues(alpha: 0.16)
+            : AppColors.surfaceElevated,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: isBurnoutRisk ? AppColors.loss : AppColors.border,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            isBurnoutRisk
+                ? Icons.warning_amber_rounded
+                : Icons.bolt_rounded,
+            size: 16,
+            color: isBurnoutRisk ? AppColors.loss : AppColors.textSecondary,
+          ),
+          const SizedBox(width: 6),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                isBurnoutRisk ? 'Perdegimo rizika' : 'Energija',
+                style: TextStyle(
+                  color: isBurnoutRisk
+                      ? AppColors.loss
+                      : AppColors.textSecondary,
+                  fontSize: 10,
+                  fontWeight:
+                      isBurnoutRisk ? FontWeight.w800 : FontWeight.w400,
+                ),
+              ),
+              Text(
+                '$energy%',
+                style: TextStyle(
+                  color: color,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }

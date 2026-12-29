@@ -7,7 +7,16 @@ import 'market_phase.dart';
 enum GameStatus {
   playing,
   won,
-  lost,
+  lost;
+
+  String toJson() => name;
+
+  static GameStatus fromJson(String? value) {
+    return GameStatus.values.firstWhere(
+      (s) => s.name == value,
+      orElse: () => GameStatus.playing,
+    );
+  }
 }
 
 /// Specific reason why the game ended.
@@ -29,6 +38,15 @@ enum GameOverReason {
       case GameOverReason.bankruptcy:
         return 'Bankrotas! Išnaudojote greitosios paskolos limitą ir nebeturite turto minusui padengti.';
     }
+  }
+
+  String toJson() => name;
+
+  static GameOverReason fromJson(String? value) {
+    return GameOverReason.values.firstWhere(
+      (r) => r.name == value,
+      orElse: () => GameOverReason.none,
+    );
   }
 }
 
@@ -55,6 +73,22 @@ class SpotHolding {
       averageBuyPrice: averageBuyPrice ?? this.averageBuyPrice,
     );
   }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'assetId': assetId,
+      'quantity': quantity,
+      'averageBuyPrice': averageBuyPrice,
+    };
+  }
+
+  factory SpotHolding.fromJson(Map<String, dynamic> json) {
+    return SpotHolding(
+      assetId: json['assetId'] as String,
+      quantity: (json['quantity'] as num).toDouble(),
+      averageBuyPrice: (json['averageBuyPrice'] as num).toDouble(),
+    );
+  }
 }
 
 /// Summary snapshot of the most recently resolved quarter.
@@ -71,6 +105,7 @@ class QuarterSummary {
     required this.liquidatedCount,
     required this.inflationApplied,
     this.emergencyLoanTaken = 0.0,
+    this.burnoutTriggered = false,
     this.macroEvent,
     this.event,
   });
@@ -86,8 +121,51 @@ class QuarterSummary {
   final int liquidatedCount;
   final bool inflationApplied;
   final double emergencyLoanTaken;
+  final bool burnoutTriggered;
   final GameEvent? macroEvent;
   final GameEvent? event;
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'resolvedQuarter': resolvedQuarter,
+      'marketPhase': marketPhase.toJson(),
+      'salaryReceived': salaryReceived,
+      'passiveIncomeReceived': passiveIncomeReceived,
+      'expensesPaid': expensesPaid,
+      'loanPaymentsPaid': loanPaymentsPaid,
+      'taxPaid': taxPaid,
+      'fundingFeesPaid': fundingFeesPaid,
+      'liquidatedCount': liquidatedCount,
+      'inflationApplied': inflationApplied,
+      'emergencyLoanTaken': emergencyLoanTaken,
+      'burnoutTriggered': burnoutTriggered,
+      'macroEvent': macroEvent?.toJson(),
+      'event': event?.toJson(),
+    };
+  }
+
+  factory QuarterSummary.fromJson(Map<String, dynamic> json) {
+    final macroJson = json['macroEvent'] as Map<String, dynamic>?;
+    final eventJson = json['event'] as Map<String, dynamic>?;
+
+    return QuarterSummary(
+      resolvedQuarter: (json['resolvedQuarter'] as num).toInt(),
+      marketPhase: MarketPhase.fromJson(json['marketPhase'] as String?),
+      salaryReceived: (json['salaryReceived'] as num).toDouble(),
+      passiveIncomeReceived: (json['passiveIncomeReceived'] as num).toDouble(),
+      expensesPaid: (json['expensesPaid'] as num).toDouble(),
+      loanPaymentsPaid: (json['loanPaymentsPaid'] as num).toDouble(),
+      taxPaid: (json['taxPaid'] as num).toDouble(),
+      fundingFeesPaid: (json['fundingFeesPaid'] as num).toDouble(),
+      liquidatedCount: (json['liquidatedCount'] as num).toInt(),
+      inflationApplied: json['inflationApplied'] as bool? ?? false,
+      emergencyLoanTaken:
+          (json['emergencyLoanTaken'] as num?)?.toDouble() ?? 0.0,
+      burnoutTriggered: json['burnoutTriggered'] as bool? ?? false,
+      macroEvent: macroJson != null ? GameEvent.fromJson(macroJson) : null,
+      event: eventJson != null ? GameEvent.fromJson(eventJson) : null,
+    );
+  }
 }
 
 /// Immutable snapshot of all player financial and progression state.
@@ -101,6 +179,7 @@ class PlayerState {
     this.energy = 100,
     this.actionPoints = 3,
     this.maxActionPoints = 3,
+    this.isBurnedOut = false,
     this.yearlyRealizedProfit = 0.0,
     this.totalTaxPaid = 0.0,
     this.investmentLoanAnnualRate = 0.06,
@@ -114,6 +193,12 @@ class PlayerState {
     this.lastEvent,
     this.lastQuarterSummary,
   });
+
+  /// Energy threshold below which the burnout penalty triggers on nextQuarter().
+  static const int burnoutEnergyThreshold = 20;
+
+  /// Reduced action points awarded when entering a quarter in burnout.
+  static const int burnoutActionPoints = 1;
 
   /// Current quarter index (1..40, corresponding to Year 1 Q1 through Year 10 Q4).
   final int currentQuarter;
@@ -136,8 +221,11 @@ class PlayerState {
   /// Remaining action points for the current quarter.
   final int actionPoints;
 
-  /// Maximum action points restored every quarter.
+  /// Maximum action points restored every quarter when not burned out.
   final int maxActionPoints;
+
+  /// Whether the player entered the current quarter under the burnout penalty (1 AP).
+  final bool isBurnedOut;
 
   /// Cumulative realized profit/loss during the current game year for Q4 tax calculation.
   final double yearlyRealizedProfit;
@@ -186,6 +274,9 @@ class PlayerState {
   /// Whether a life event card must be resolved before advancing to the next quarter.
   bool get hasPendingLifeEvent => pendingLifeEvent != null;
 
+  /// Whether energy is critically low (< 20%) and will trigger burnout next quarter.
+  bool get isBurnoutRisk => energy < burnoutEnergyThreshold;
+
   /// Held spot quantity for [assetId].
   double quantityOf(String assetId) => holdings[assetId]?.quantity ?? 0.0;
 
@@ -213,6 +304,7 @@ class PlayerState {
     int? energy,
     int? actionPoints,
     int? maxActionPoints,
+    bool? isBurnedOut,
     double? yearlyRealizedProfit,
     double? totalTaxPaid,
     double? investmentLoanAnnualRate,
@@ -228,6 +320,7 @@ class PlayerState {
     GameEvent? lastEvent,
     bool clearLastEvent = false,
     QuarterSummary? lastQuarterSummary,
+    bool clearLastQuarterSummary = false,
   }) {
     return PlayerState(
       currentQuarter: currentQuarter ?? this.currentQuarter,
@@ -238,6 +331,7 @@ class PlayerState {
       energy: energy ?? this.energy,
       actionPoints: actionPoints ?? this.actionPoints,
       maxActionPoints: maxActionPoints ?? this.maxActionPoints,
+      isBurnedOut: isBurnedOut ?? this.isBurnedOut,
       yearlyRealizedProfit: yearlyRealizedProfit ?? this.yearlyRealizedProfit,
       totalTaxPaid: totalTaxPaid ?? this.totalTaxPaid,
       investmentLoanAnnualRate:
@@ -254,7 +348,93 @@ class PlayerState {
           ? null
           : (pendingLifeEvent ?? this.pendingLifeEvent),
       lastEvent: clearLastEvent ? null : (lastEvent ?? this.lastEvent),
-      lastQuarterSummary: lastQuarterSummary ?? this.lastQuarterSummary,
+      lastQuarterSummary: clearLastQuarterSummary
+          ? null
+          : (lastQuarterSummary ?? this.lastQuarterSummary),
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'currentQuarter': currentQuarter,
+      'maxQuarters': maxQuarters,
+      'cash': cash,
+      'quarterlySalary': quarterlySalary,
+      'essentialExpenses': essentialExpenses,
+      'energy': energy,
+      'actionPoints': actionPoints,
+      'maxActionPoints': maxActionPoints,
+      'isBurnedOut': isBurnedOut,
+      'yearlyRealizedProfit': yearlyRealizedProfit,
+      'totalTaxPaid': totalTaxPaid,
+      'investmentLoanAnnualRate': investmentLoanAnnualRate,
+      'holdings': holdings.map((k, v) => MapEntry(k, v.toJson())),
+      'futuresPositions':
+          futuresPositions.map((p) => p.toJson()).toList(growable: false),
+      'loans': loans.map((l) => l.toJson()).toList(growable: false),
+      'status': status.toJson(),
+      'gameOverReason': gameOverReason.toJson(),
+      'currentMacroEvent': currentMacroEvent?.toJson(),
+      'pendingLifeEvent': pendingLifeEvent?.toJson(),
+      'lastEvent': lastEvent?.toJson(),
+      'lastQuarterSummary': lastQuarterSummary?.toJson(),
+    };
+  }
+
+  factory PlayerState.fromJson(Map<String, dynamic> json) {
+    final rawHoldings =
+        json['holdings'] as Map<String, dynamic>? ?? const <String, dynamic>{};
+    final holdings = rawHoldings.map(
+      (key, value) =>
+          MapEntry(key, SpotHolding.fromJson(value as Map<String, dynamic>)),
+    );
+
+    final rawFutures =
+        json['futuresPositions'] as List<dynamic>? ?? const <dynamic>[];
+    final futures = rawFutures
+        .map((item) => FuturesPosition.fromJson(item as Map<String, dynamic>))
+        .toList(growable: false);
+
+    final rawLoans = json['loans'] as List<dynamic>? ?? const <dynamic>[];
+    final loans = rawLoans
+        .map((item) => Loan.fromJson(item as Map<String, dynamic>))
+        .toList(growable: false);
+
+    final macroJson = json['currentMacroEvent'] as Map<String, dynamic>?;
+    final pendingJson = json['pendingLifeEvent'] as Map<String, dynamic>?;
+    final lastEventJson = json['lastEvent'] as Map<String, dynamic>?;
+    final summaryJson = json['lastQuarterSummary'] as Map<String, dynamic>?;
+
+    return PlayerState(
+      currentQuarter: (json['currentQuarter'] as num?)?.toInt() ?? 1,
+      maxQuarters: (json['maxQuarters'] as num?)?.toInt() ?? 40,
+      cash: (json['cash'] as num?)?.toDouble() ?? 5000.0,
+      quarterlySalary: (json['quarterlySalary'] as num?)?.toDouble() ?? 4500.0,
+      essentialExpenses:
+          (json['essentialExpenses'] as num?)?.toDouble() ?? 3000.0,
+      energy: (json['energy'] as num?)?.toInt() ?? 100,
+      actionPoints: (json['actionPoints'] as num?)?.toInt() ?? 3,
+      maxActionPoints: (json['maxActionPoints'] as num?)?.toInt() ?? 3,
+      isBurnedOut: json['isBurnedOut'] as bool? ?? false,
+      yearlyRealizedProfit:
+          (json['yearlyRealizedProfit'] as num?)?.toDouble() ?? 0.0,
+      totalTaxPaid: (json['totalTaxPaid'] as num?)?.toDouble() ?? 0.0,
+      investmentLoanAnnualRate:
+          (json['investmentLoanAnnualRate'] as num?)?.toDouble() ?? 0.06,
+      holdings: holdings,
+      futuresPositions: futures,
+      loans: loans,
+      status: GameStatus.fromJson(json['status'] as String?),
+      gameOverReason:
+          GameOverReason.fromJson(json['gameOverReason'] as String?),
+      currentMacroEvent:
+          macroJson != null ? GameEvent.fromJson(macroJson) : null,
+      pendingLifeEvent:
+          pendingJson != null ? GameEvent.fromJson(pendingJson) : null,
+      lastEvent:
+          lastEventJson != null ? GameEvent.fromJson(lastEventJson) : null,
+      lastQuarterSummary:
+          summaryJson != null ? QuarterSummary.fromJson(summaryJson) : null,
     );
   }
 }

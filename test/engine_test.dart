@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:iseik_i_pensija/data/data.dart';
 import 'package:iseik_i_pensija/engine/engine.dart';
 import 'package:iseik_i_pensija/models/models.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   group('MarketEngine', () {
@@ -604,6 +605,181 @@ void main() {
       // Now nextQuarter is unlocked and advances to quarter 3.
       controller.nextQuarter(customNextAssets: flatAssets(controller.assets));
       expect(controller.player.currentQuarter, 3);
+    });
+  });
+
+  group('Phase 3 - Player Actions, Burnout & Save/Load', () {
+    List<Asset> flatAssets(List<Asset> current) {
+      return current
+          .map(
+            (a) => a.copyWith(
+              previousPrice: a.price,
+              quarterLow: a.price,
+              quarterHigh: a.price,
+            ),
+          )
+          .toList();
+    }
+
+    test('player actions consume action points, update stats, and reset to 3 after nextQuarter', () {
+      final controller = GameController(enableRandomEvents: false);
+      expect(controller.player.actionPoints, 3);
+      expect(controller.player.cash, 5000.0);
+      expect(controller.player.energy, 100);
+      expect(controller.player.quarterlySalary, 4500.0);
+
+      // 1. Freelance: +1000 EUR, -20% energy, AP 3 -> 2.
+      expect(controller.performPlayerAction(PlayerActionType.freelance), isNull);
+      expect(controller.player.actionPoints, 2);
+      expect(controller.player.cash, closeTo(6000.0, 1e-9));
+      expect(controller.player.energy, 80);
+
+      // 2. Upskill: -1000 EUR, -15% energy, +350 salary, AP 2 -> 1.
+      expect(controller.performPlayerAction(PlayerActionType.upskill), isNull);
+      expect(controller.player.actionPoints, 1);
+      expect(controller.player.cash, closeTo(5000.0, 1e-9));
+      expect(controller.player.energy, 65);
+      expect(controller.player.quarterlySalary, closeTo(4850.0, 1e-9));
+
+      // 3. Vacation: -400 EUR, +35% energy (65 + 35 = 100), AP 1 -> 0.
+      expect(controller.performPlayerAction(PlayerActionType.vacation), isNull);
+      expect(controller.player.actionPoints, 0);
+      expect(controller.player.cash, closeTo(4600.0, 1e-9));
+      expect(controller.player.energy, 100);
+
+      // 4. No AP left -> rejected.
+      expect(
+        controller.performPlayerAction(PlayerActionType.weekendRest),
+        isNotNull,
+      );
+
+      // Next quarter with healthy energy (>= 20%) restores action points to 3.
+      controller.nextQuarter(customNextAssets: flatAssets(controller.assets));
+      expect(controller.player.actionPoints, 3);
+      expect(controller.player.isBurnedOut, isFalse);
+    });
+
+    test('rejects paid player action when cash is insufficient and clamps energy to 0..100', () {
+      final controller = GameController(
+        initialPlayer: const PlayerState(
+          cash: 200.0,
+          energy: 10,
+        ),
+        enableRandomEvents: false,
+      );
+
+      // Upskill costs 1000 EUR > 200 EUR cash -> rejected.
+      expect(controller.performPlayerAction(PlayerActionType.upskill), isNotNull);
+      // Freelance drops 10 - 20 -> clamped to 0.
+      expect(controller.performPlayerAction(PlayerActionType.freelance), isNull);
+      expect(controller.player.energy, 0);
+    });
+
+    test('burnout penalty grants only 1 action point when entering nextQuarter with energy < 20%', () {
+      final controller = GameController(
+        initialPlayer: const PlayerState(
+          currentQuarter: 1,
+          energy: 15,
+          actionPoints: 3,
+        ),
+        enableRandomEvents: false,
+      );
+
+      expect(controller.player.isBurnoutRisk, isTrue);
+
+      controller.nextQuarter(customNextAssets: flatAssets(controller.assets));
+      expect(controller.player.currentQuarter, 2);
+      expect(controller.player.actionPoints, 1);
+      expect(controller.player.isBurnedOut, isTrue);
+      expect(controller.player.lastQuarterSummary?.burnoutTriggered, isTrue);
+
+      // Use the single action point to rest (+15% => 30% energy >= 20%).
+      expect(
+        controller.performPlayerAction(PlayerActionType.weekendRest),
+        isNull,
+      );
+      expect(controller.player.energy, 30);
+      expect(controller.player.actionPoints, 0);
+
+      // Next quarter should recover from burnout and grant all 3 AP again.
+      controller.nextQuarter(customNextAssets: flatAssets(controller.assets));
+      expect(controller.player.actionPoints, 3);
+      expect(controller.player.isBurnedOut, isFalse);
+    });
+
+    test('toJson / fromJson and StorageService preserve cash, quarter, priceHistory, futures, and loans', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      const storage = StorageService();
+
+      final controller = GameController(
+        marketEngine: MarketEngine(random: Random(99)),
+        storageService: storage,
+        enableRandomEvents: false,
+      );
+
+      // Mutate state richly: borrow loan, buy spot, open futures, advance 2 quarters with macro event.
+      expect(
+        controller.borrowLoan(type: LoanType.investment, amount: 8000.0),
+        isNull,
+      );
+      expect(
+        controller.buySpotByAmount(assetId: 'sp500_etf', amountEur: 2000.0),
+        isNull,
+      );
+      expect(
+        controller.openFuturesPosition(
+          assetId: 'reit_fund',
+          side: PositionSide.long,
+          margin: 1000.0,
+          leverage: 3,
+        ),
+        isNull,
+      );
+
+      final macro = createMacroEvents().first;
+      controller.nextQuarter(
+        overridePhase: MarketPhase.bear,
+        forcedMacroEvent: macro,
+      );
+      controller.nextQuarter(overridePhase: MarketPhase.sideways);
+
+      await controller.saveGame();
+
+      // Verify direct JSON round-trip and SharedPreferences load into a fresh controller.
+      final restored = GameController(storageService: storage);
+      final didLoad = await restored.loadSavedGame();
+      expect(didLoad, isTrue);
+
+      expect(restored.player.currentQuarter, controller.player.currentQuarter);
+      expect(restored.player.cash, closeTo(controller.player.cash, 1e-9));
+      expect(restored.marketPhase, MarketPhase.sideways);
+      expect(restored.player.loans, hasLength(1));
+      expect(
+        restored.player.loans.first.principal,
+        closeTo(8000.0, 1e-9),
+      );
+      expect(restored.player.futuresPositions, hasLength(1));
+      expect(
+        restored.player.futuresPositions.first.id,
+        controller.player.futuresPositions.first.id,
+      );
+      expect(
+        restored.player.futuresPositions.first.liquidationPrice,
+        closeTo(controller.player.futuresPositions.first.liquidationPrice, 1e-9),
+      );
+      expect(
+        restored.assetById('sp500_etf')!.priceHistory,
+        controller.assetById('sp500_etf')!.priceHistory,
+      );
+      expect(restored.assetById('sp500_etf')!.priceHistory.length, 3);
+      expect(restored.player.quantityOf('sp500_etf'),
+          closeTo(controller.player.quantityOf('sp500_etf'), 1e-9));
+
+      // Verify resetGame clears persisted storage and resets state.
+      await restored.resetGame();
+      expect(restored.player.currentQuarter, 1);
+      expect(restored.player.cash, 5000.0);
+      expect(await storage.loadGame(), isNull);
     });
   });
 }

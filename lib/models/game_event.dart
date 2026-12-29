@@ -3,7 +3,16 @@ import 'market_phase.dart';
 /// Distinguishes between macroeconomic market news cards and personal life event cards.
 enum EventType {
   macro,
-  life,
+  life;
+
+  String toJson() => name;
+
+  static EventType fromJson(String? value) {
+    return EventType.values.firstWhere(
+      (type) => type.name == value,
+      orElse: () => EventType.life,
+    );
+  }
 }
 
 /// Represents a selectable decision option on an interactive Life Event card.
@@ -33,6 +42,28 @@ class EventChoice {
 
   /// Immediate change to player energy (clamped 0..100).
   final int energyDelta;
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'id': id,
+      'label': label,
+      'cashDelta': cashDelta,
+      'salaryDelta': salaryDelta,
+      'expensesDelta': expensesDelta,
+      'energyDelta': energyDelta,
+    };
+  }
+
+  factory EventChoice.fromJson(Map<String, dynamic> json) {
+    return EventChoice(
+      id: json['id'] as String,
+      label: json['label'] as String,
+      cashDelta: (json['cashDelta'] as num?)?.toDouble() ?? 0.0,
+      salaryDelta: (json['salaryDelta'] as num?)?.toDouble() ?? 0.0,
+      expensesDelta: (json['expensesDelta'] as num?)?.toDouble() ?? 0.0,
+      energyDelta: (json['energyDelta'] as num?)?.toInt() ?? 0,
+    );
+  }
 }
 
 /// Represents either a Macro event card (applied at the start of a quarter)
@@ -91,4 +122,50 @@ class GameEvent {
 
   /// Returns true when the player must pick between multiple options.
   bool get isChoiceCard => choices.isNotEmpty;
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'id': id,
+      'title': title,
+      'description': description,
+      'type': type.toJson(),
+      'assetPriceModifiers': assetPriceModifiers,
+      'loanRateDelta': loanRateDelta,
+      'forcedPhase': forcedPhase?.toJson(),
+      'cashDelta': cashDelta,
+      'salaryDelta': salaryDelta,
+      'expensesDelta': expensesDelta,
+      'energyDelta': energyDelta,
+      'choices': choices.map((c) => c.toJson()).toList(growable: false),
+    };
+  }
+
+  factory GameEvent.fromJson(Map<String, dynamic> json) {
+    final rawModifiers =
+        json['assetPriceModifiers'] as Map<String, dynamic>? ??
+            const <String, dynamic>{};
+    final modifiers = rawModifiers.map(
+      (key, value) => MapEntry(key, (value as num).toDouble()),
+    );
+    final rawChoices = json['choices'] as List<dynamic>? ?? const <dynamic>[];
+    final forcedPhaseStr = json['forcedPhase'] as String?;
+
+    return GameEvent(
+      id: json['id'] as String,
+      title: json['title'] as String,
+      description: json['description'] as String,
+      type: EventType.fromJson(json['type'] as String?),
+      assetPriceModifiers: modifiers,
+      loanRateDelta: (json['loanRateDelta'] as num?)?.toDouble() ?? 0.0,
+      forcedPhase:
+          forcedPhaseStr != null ? MarketPhase.fromJson(forcedPhaseStr) : null,
+      cashDelta: (json['cashDelta'] as num?)?.toDouble() ?? 0.0,
+      salaryDelta: (json['salaryDelta'] as num?)?.toDouble() ?? 0.0,
+      expensesDelta: (json['expensesDelta'] as num?)?.toDouble() ?? 0.0,
+      energyDelta: (json['energyDelta'] as num?)?.toInt() ?? 0,
+      choices: rawChoices
+          .map((item) => EventChoice.fromJson(item as Map<String, dynamic>))
+          .toList(growable: false),
+    );
+  }
 }

@@ -12,6 +12,15 @@ enum LoanType {
         return 'Greitoji / gelbėjimosi paskola';
     }
   }
+
+  String toJson() => name;
+
+  static LoanType fromJson(String? value) {
+    return LoanType.values.firstWhere(
+      (type) => type.name == value,
+      orElse: () => LoanType.investment,
+    );
+  }
 }
 
 /// Represents an active loan obligation whose interest is charged quarterly.
@@ -61,6 +70,28 @@ class Loan {
       principal: principal ?? this.principal,
       annualInterestRate: annualInterestRate ?? this.annualInterestRate,
       maxLimit: maxLimit ?? this.maxLimit,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'id': id,
+      'type': type.toJson(),
+      'title': title,
+      'principal': principal,
+      'annualInterestRate': annualInterestRate,
+      'maxLimit': maxLimit,
+    };
+  }
+
+  factory Loan.fromJson(Map<String, dynamic> json) {
+    return Loan(
+      id: json['id'] as String,
+      type: LoanType.fromJson(json['type'] as String?),
+      title: json['title'] as String,
+      principal: (json['principal'] as num).toDouble(),
+      annualInterestRate: (json['annualInterestRate'] as num).toDouble(),
+      maxLimit: (json['maxLimit'] as num).toDouble(),
     );
   }
 }

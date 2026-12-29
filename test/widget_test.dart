@@ -3,13 +3,14 @@ import 'dart:math';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iseik_i_pensija/engine/engine.dart';
+import 'package:iseik_i_pensija/models/models.dart';
 import 'package:iseik_i_pensija/ui/app_theme.dart';
 import 'package:iseik_i_pensija/ui/dashboard_screen.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
   testWidgets(
-    'DashboardScreen renders Bank/Loans, fl_chart modal, Macro news, and locks nextQuarter on Life Event',
+    'DashboardScreen renders ActionsCard, Bank/Loans, fl_chart modal, Macro/Life events, and reset dialog',
     (WidgetTester tester) async {
       // Narrow Android viewport first (360x800).
       tester.view.physicalSize = const Size(360, 800);
@@ -32,9 +33,17 @@ void main() {
 
       expect(find.text('Išeik į pensiją per 10 metų'), findsOneWidget);
       expect(find.textContaining('Metai 1 • Q1'), findsOneWidget);
+      expect(find.text('Veiksmai šiame ketvirtyje: 3 / 3'), findsOneWidget);
+      expect(find.text('Papildomas darbas (Freelance)'), findsOneWidget);
       expect(find.text('Bankas / Paskolos'), findsOneWidget);
 
-      // Tap S&P 500 ETF card to open the fl_chart LineChart modal.
+      // Perform a player action and confirm action points decrement 3 -> 2.
+      await tester.tap(find.text('Papildomas darbas (Freelance)'));
+      await tester.pumpAndSettle();
+      expect(find.text('Veiksmai šiame ketvirtyje: 2 / 3'), findsOneWidget);
+
+      // Scroll to S&P 500 ETF and open the fl_chart LineChart modal.
+      await tester.ensureVisible(find.text('S&P 500 ETF'));
       await tester.tap(find.text('S&P 500 ETF'));
       await tester.pumpAndSettle();
       expect(find.byType(LineChart), findsOneWidget);
@@ -59,7 +68,16 @@ void main() {
       expect(controller.player.hasPendingLifeEvent, isFalse);
       expect(find.text('Šio ketvirčio naujiena'), findsOneWidget);
       expect(find.textContaining('Metai 1 • Q2'), findsOneWidget);
-      expect(find.textContaining('Kitas ketvirtis'), findsOneWidget);
+
+      // Test New Game confirmation AlertDialog.
+      await tester.tap(find.byTooltip('Naujas žaidimas'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Ar tikrai norite pradėti iš naujo?'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Atšaukti'));
+      await tester.pumpAndSettle();
 
       // Verify wide Windows desktop viewport (1280x800) with zero layout errors.
       tester.view.physicalSize = const Size(1280, 800);
@@ -67,4 +85,27 @@ void main() {
       expect(find.text('Bankas / Paskolos'), findsOneWidget);
     },
   );
+
+  testWidgets('HUD displays Perdegimo rizika when energy is below 20%',
+      (WidgetTester tester) async {
+    final controller = GameController(
+      initialPlayer: const PlayerState(
+        energy: 15,
+        isBurnedOut: true,
+        actionPoints: 1,
+      ),
+      enableRandomEvents: false,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.darkTheme,
+        home: DashboardScreen(controller: controller),
+      ),
+    );
+
+    expect(find.text('Perdegimo rizika'), findsOneWidget);
+    expect(find.text('15%'), findsOneWidget);
+    expect(find.textContaining('Perdegimas!'), findsOneWidget);
+  });
 }

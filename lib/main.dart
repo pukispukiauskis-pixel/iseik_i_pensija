@@ -1,10 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'engine/game_controller.dart';
+import 'engine/storage_service.dart';
 import 'ui/app_theme.dart';
 import 'ui/dashboard_screen.dart';
 
 void main() {
+  WidgetsFlutterBinding.ensureInitialized();
   runApp(const RetireInTenYearsApp());
 }
 
@@ -25,7 +27,9 @@ class _RetireInTenYearsAppState extends State<RetireInTenYearsApp> {
     _controller = GameController(
       enableRandomEvents: true,
       autoEmergencyLoan: true,
+      storageService: const StorageService(),
     );
+    _controller.loadSavedGame();
   }
 
   @override

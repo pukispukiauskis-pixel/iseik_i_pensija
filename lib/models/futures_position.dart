@@ -12,6 +12,15 @@ enum PositionSide {
         return 'TRUMPA (Short)';
     }
   }
+
+  String toJson() => name;
+
+  static PositionSide fromJson(String? value) {
+    return PositionSide.values.firstWhere(
+      (side) => side.name == value,
+      orElse: () => PositionSide.long,
+    );
+  }
 }
 
 /// Represents an isolated-margin leveraged futures position.
@@ -126,6 +135,44 @@ class FuturesPosition {
           maintenanceMarginRate ?? this.maintenanceMarginRate,
       liquidationPrice: liquidationPrice ?? this.liquidationPrice,
       openedQuarter: openedQuarter ?? this.openedQuarter,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'id': id,
+      'assetId': assetId,
+      'assetName': assetName,
+      'side': side.toJson(),
+      'entryPrice': entryPrice,
+      'quantity': quantity,
+      'leverage': leverage,
+      'initialMargin': initialMargin,
+      'margin': margin,
+      'openFee': openFee,
+      'totalFundingPaid': totalFundingPaid,
+      'maintenanceMarginRate': maintenanceMarginRate,
+      'liquidationPrice': liquidationPrice,
+      'openedQuarter': openedQuarter,
+    };
+  }
+
+  factory FuturesPosition.fromJson(Map<String, dynamic> json) {
+    return FuturesPosition(
+      id: json['id'] as String,
+      assetId: json['assetId'] as String,
+      assetName: json['assetName'] as String,
+      side: PositionSide.fromJson(json['side'] as String?),
+      entryPrice: (json['entryPrice'] as num).toDouble(),
+      quantity: (json['quantity'] as num).toDouble(),
+      leverage: (json['leverage'] as num).toInt(),
+      initialMargin: (json['initialMargin'] as num).toDouble(),
+      margin: (json['margin'] as num).toDouble(),
+      openFee: (json['openFee'] as num).toDouble(),
+      totalFundingPaid: (json['totalFundingPaid'] as num).toDouble(),
+      maintenanceMarginRate: (json['maintenanceMarginRate'] as num).toDouble(),
+      liquidationPrice: (json['liquidationPrice'] as num).toDouble(),
+      openedQuarter: (json['openedQuarter'] as num).toInt(),
     );
   }
 }

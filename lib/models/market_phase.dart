@@ -18,4 +18,13 @@ enum MarketPhase {
         return 'Krizė';
     }
   }
+
+  String toJson() => name;
+
+  static MarketPhase fromJson(String? value) {
+    return MarketPhase.values.firstWhere(
+      (phase) => phase.name == value,
+      orElse: () => MarketPhase.bull,
+    );
+  }
 }

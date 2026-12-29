@@ -4,6 +4,7 @@ import '../../engine/game_controller.dart';
 import '../../models/player_state.dart';
 import 'app_theme.dart';
 import 'formatters.dart';
+import 'widgets/actions_card.dart';
 import 'widgets/asset_card.dart';
 import 'widgets/asset_chart_dialog.dart';
 import 'widgets/bank_loans_card.dart';
@@ -14,7 +15,8 @@ import 'widgets/macro_news_banner.dart';
 import 'widgets/trade_dialogs.dart';
 
 /// Main Dashboard screen optimized for both Windows desktop and Android mobile layouts.
-/// Integrates Macro news, Life Event modals, Bank/Loans management, and fl_chart price charts.
+/// Integrates Macro news, Life Event modals, Player Actions, Burnout alerts, Bank/Loans,
+/// and fl_chart price history dialogs.
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({
     super.key,
@@ -34,6 +36,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
   void initState() {
     super.initState();
     widget.controller.addListener(_handleControllerUpdate);
+    // In case a saved game loaded with an unresolved Life Event card.
+    _handleControllerUpdate();
   }
 
   @override
@@ -75,6 +79,37 @@ class _DashboardScreenState extends State<DashboardScreen> {
     });
   }
 
+  Future<void> _confirmNewGame() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          backgroundColor: AppColors.surface,
+          title: const Text('Naujas žaidimas'),
+          content: const Text(
+            'Ar tikrai norite pradėti iš naujo? Visas išsaugotas progresas bus ištrintas.',
+            style: TextStyle(color: AppColors.textSecondary),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Atšaukti'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: AppColors.loss),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Pradėti iš naujo'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (confirmed == true) {
+      await widget.controller.resetGame();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
@@ -95,8 +130,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
             actions: [
               IconButton(
-                tooltip: 'Pradėti naują žaidimą',
-                onPressed: controller.resetGame,
+                tooltip: 'Naujas žaidimas',
+                onPressed: _confirmNewGame,
                 icon: const Icon(Icons.refresh_rounded),
               ),
               const SizedBox(width: 8),
@@ -116,6 +151,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
                             HudHeader(controller: controller),
+                            if (player.isBurnedOut && !player.isGameOver) ...[
+                              const SizedBox(height: 12),
+                              const _BurnoutWarningBanner(),
+                            ],
                             if (player.currentMacroEvent != null) ...[
                               const SizedBox(height: 12),
                               MacroNewsBanner(event: player.currentMacroEvent!),
@@ -135,7 +174,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               const SizedBox(height: 12),
                               _GameOverBanner(
                                 player: player,
-                                onRestart: controller.resetGame,
+                                onRestart: () => controller.resetGame(),
                               ),
                             ],
                             if (player.lastQuarterSummary != null) ...[
@@ -163,6 +202,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                       crossAxisAlignment:
                                           CrossAxisAlignment.stretch,
                                       children: [
+                                        ActionsCard(controller: controller),
+                                        const SizedBox(height: 16),
                                         BankLoansCard(controller: controller),
                                         const SizedBox(height: 16),
                                         _FuturesSection(
@@ -175,6 +216,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                 ],
                               )
                             else ...[
+                              ActionsCard(controller: controller),
+                              const SizedBox(height: 16),
                               _AssetsSection(
                                 controller: controller,
                                 canTrade: canTrade,
@@ -199,6 +242,38 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ),
         );
       },
+    );
+  }
+}
+
+class _BurnoutWarningBanner extends StatelessWidget {
+  const _BurnoutWarningBanner();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: AppColors.loss.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppColors.loss.withValues(alpha: 0.7)),
+      ),
+      child: Row(
+        children: const [
+          Icon(Icons.warning_amber_rounded, color: AppColors.loss),
+          SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              'Perdegimas! Dėl kritiškai žemos energijos (< 20%) šiame ketvirtyje gavote tik 1 veiksmų tašką vietoj 3. Pasirinkite poilsį, kad atgautumėte jėgas.',
+              style: TextStyle(
+                color: AppColors.textPrimary,
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -417,6 +492,15 @@ class _QuarterSummaryBanner extends StatelessWidget {
                 fontSize: 12,
               ),
             ),
+          if (summary.burnoutTriggered)
+            const Text(
+              'Perdegimas: tik 1 veiksmas',
+              style: TextStyle(
+                color: AppColors.loss,
+                fontWeight: FontWeight.w700,
+                fontSize: 12,
+              ),
+            ),
           if (summary.fundingFeesPaid > 0)
             Text(
               'Funding: -${Formatters.eur(summary.fundingFeesPaid)}',
@@ -534,7 +618,7 @@ class _BottomActionBar extends StatelessWidget {
     final lockedByLifeEvent = player.hasPendingLifeEvent;
 
     final VoidCallback? onPressed = player.isGameOver
-        ? controller.resetGame
+        ? () => controller.resetGame()
         : (lockedByLifeEvent ? null : controller.nextQuarter);
 
     final label = player.isGameOver

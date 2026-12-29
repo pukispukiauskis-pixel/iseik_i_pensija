@@ -3,7 +3,16 @@ enum AssetClass {
   equityEtf,
   crypto,
   governmentBond,
-  realEstateFund,
+  realEstateFund;
+
+  String toJson() => name;
+
+  static AssetClass fromJson(String? value) {
+    return AssetClass.values.firstWhere(
+      (item) => item.name == value,
+      orElse: () => AssetClass.equityEtf,
+    );
+  }
 }
 
 /// Represents a tradable financial instrument with quarterly price, history, and yield data.
@@ -109,6 +118,50 @@ class Asset {
       quarterlyYield: quarterlyYield ?? this.quarterlyYield,
       yieldLabel: yieldLabel ?? this.yieldLabel,
       priceHistory: priceHistory ?? this.priceHistory,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return <String, dynamic>{
+      'id': id,
+      'name': name,
+      'ticker': ticker,
+      'assetClass': assetClass.toJson(),
+      'price': price,
+      'previousPrice': previousPrice,
+      'quarterLow': quarterLow,
+      'quarterHigh': quarterHigh,
+      'beta': beta,
+      'volatility': volatility,
+      'quarterlyYield': quarterlyYield,
+      'yieldLabel': yieldLabel,
+      'priceHistory': effectivePriceHistory,
+    };
+  }
+
+  factory Asset.fromJson(Map<String, dynamic> json) {
+    final price = (json['price'] as num).toDouble();
+    final rawHistory = json['priceHistory'] as List<dynamic>?;
+    final history = rawHistory != null
+        ? List<double>.unmodifiable(
+            rawHistory.map((item) => (item as num).toDouble()),
+          )
+        : <double>[price];
+
+    return Asset(
+      id: json['id'] as String,
+      name: json['name'] as String,
+      ticker: json['ticker'] as String,
+      assetClass: AssetClass.fromJson(json['assetClass'] as String?),
+      price: price,
+      previousPrice: (json['previousPrice'] as num).toDouble(),
+      quarterLow: (json['quarterLow'] as num).toDouble(),
+      quarterHigh: (json['quarterHigh'] as num).toDouble(),
+      beta: (json['beta'] as num).toDouble(),
+      volatility: (json['volatility'] as num).toDouble(),
+      quarterlyYield: (json['quarterlyYield'] as num).toDouble(),
+      yieldLabel: json['yieldLabel'] as String,
+      priceHistory: history,
     );
   }
 }
