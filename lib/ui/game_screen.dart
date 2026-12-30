@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../engine/trading_engine.dart';
 import '../models/models.dart';
+import '../services/sound_service.dart';
 import '../services/update_service.dart';
 import 'app_theme.dart';
 import 'formatters.dart';
@@ -17,12 +18,16 @@ class GameScreen extends StatefulWidget {
   const GameScreen({
     super.key,
     required this.engine,
+    this.soundService,
     this.autoStartTicker = true,
     this.checkUpdatesOnStart = true,
     this.updateService = const UpdateService(),
   });
 
   final TradingEngine engine;
+
+  /// Optional procedural sound & haptic service (created internally if omitted).
+  final SoundService? soundService;
 
   /// Automatically starts the 60 FPS price simulation ticker when mounted.
   final bool autoStartTicker;
@@ -40,9 +45,15 @@ class GameScreen extends StatefulWidget {
 class _GameScreenState extends State<GameScreen>
     with SingleTickerProviderStateMixin {
   late final Ticker _ticker;
+  late final SoundService _soundService;
+  late final bool _ownsSoundService;
   Duration _lastElapsed = Duration.zero;
 
   int _lastSeenTradesCount = 0;
+  bool _hadOpenPosition = false;
+  GamePhase _lastSeenPhase = GamePhase.playing;
+  MarketEventType? _lastSeenEventType;
+  double _lastSeenEventRemaining = 0.0;
   int _floatingToastId = 0;
   String? _floatingToastText;
   Color? _floatingToastColor;
@@ -52,7 +63,19 @@ class _GameScreenState extends State<GameScreen>
   @override
   void initState() {
     super.initState();
-    _lastSeenTradesCount = widget.engine.state.tradesCount;
+    _ownsSoundService = widget.soundService == null;
+    _soundService = widget.soundService ?? SoundService();
+    if (_ownsSoundService) {
+      unawaited(_soundService.loadMuteState());
+    }
+
+    final initialState = widget.engine.state;
+    _lastSeenTradesCount = initialState.tradesCount;
+    _hadOpenPosition = initialState.hasOpenPosition;
+    _lastSeenPhase = initialState.phase;
+    _lastSeenEventType = initialState.activeEvent?.type;
+    _lastSeenEventRemaining = initialState.activeEvent?.remainingSeconds ?? 0.0;
+
     widget.engine.addListener(_handleEngineUpdate);
     _ticker = createTicker(_onTick);
     if (widget.autoStartTicker) {
@@ -75,33 +98,83 @@ class _GameScreenState extends State<GameScreen>
 
   void _handleEngineUpdate() {
     final state = widget.engine.state;
+
+    // 1. Trade opened (LONG / SHORT)
+    if (!_hadOpenPosition && state.hasOpenPosition) {
+      unawaited(_soundService.playTradeOpen());
+    }
+    _hadOpenPosition = state.hasOpenPosition;
+
+    // 2. Dynamic market event appeared
+    final activeEvent = state.activeEvent;
+    if (activeEvent != null &&
+        (_lastSeenEventType != activeEvent.type ||
+            activeEvent.remainingSeconds > _lastSeenEventRemaining + 0.5)) {
+      unawaited(_soundService.playNewsAlert());
+    }
+    _lastSeenEventType = activeEvent?.type;
+    _lastSeenEventRemaining = activeEvent?.remainingSeconds ?? 0.0;
+
+    // 3. Millionaire victory fanfare
+    final justWon =
+        _lastSeenPhase != GamePhase.won && state.phase == GamePhase.won;
+    if (justWon) {
+      unawaited(_soundService.playVictory());
+    }
+
+    // 4. Trade closed (profit / loss) or liquidation (isolated / full)
+    var playedLiquidation = false;
     if (state.tradesCount > _lastSeenTradesCount) {
       _lastSeenTradesCount = state.tradesCount;
       final pnl = state.lastClosedPnl;
-      if (pnl != null && mounted) {
+      if (pnl != null) {
         if (state.lastClosedWasLiquidated) {
-          _triggerFloatingToast(
-            'LIKVIDUOTA ${Formatters.eur(pnl)} 💀',
-            AppColors.loss,
-          );
+          playedLiquidation = true;
+          if (!justWon) {
+            unawaited(_soundService.playLiquidation());
+          }
+          if (mounted) {
+            _triggerFloatingToast(
+              'LIKVIDUOTA ${Formatters.eur(pnl)} 💀',
+              AppColors.loss,
+            );
+          }
         } else if (pnl > 0) {
-          final fireSuffix = state.winStreak >= 2
-              ? ' 🔥 x${state.winStreak}'
-              : '';
-          _triggerFloatingToast(
-            '${Formatters.eur(pnl, showSign: true)}$fireSuffix',
-            AppColors.profit,
-          );
+          if (!justWon) {
+            unawaited(_soundService.playProfit(winStreak: state.winStreak));
+          }
+          if (mounted) {
+            final fireSuffix = state.winStreak >= 2
+                ? ' 🔥 x${state.winStreak}'
+                : '';
+            _triggerFloatingToast(
+              '${Formatters.eur(pnl, showSign: true)}$fireSuffix',
+              AppColors.profit,
+            );
+          }
         } else {
-          _triggerFloatingToast(
-            Formatters.eur(pnl, showSign: true),
-            AppColors.loss,
-          );
+          if (!justWon) {
+            unawaited(_soundService.playLoss());
+          }
+          if (mounted) {
+            _triggerFloatingToast(
+              Formatters.eur(pnl, showSign: true),
+              AppColors.loss,
+            );
+          }
         }
       }
     } else if (state.tradesCount < _lastSeenTradesCount) {
       _lastSeenTradesCount = state.tradesCount;
     }
+
+    if (!playedLiquidation &&
+        _lastSeenPhase != GamePhase.liquidated &&
+        state.phase == GamePhase.liquidated) {
+      unawaited(_soundService.playLiquidation());
+    }
+
+    _lastSeenPhase = state.phase;
   }
 
   void _triggerFloatingToast(String text, Color color) {
@@ -137,6 +210,9 @@ class _GameScreenState extends State<GameScreen>
     _toastTimer?.cancel();
     widget.engine.removeListener(_handleEngineUpdate);
     _ticker.dispose();
+    if (_ownsSoundService) {
+      _soundService.dispose();
+    }
     super.dispose();
   }
 
@@ -144,6 +220,10 @@ class _GameScreenState extends State<GameScreen>
     _toastTimer?.cancel();
     _lastElapsed = Duration.zero;
     _lastSeenTradesCount = 0;
+    _hadOpenPosition = false;
+    _lastSeenPhase = GamePhase.playing;
+    _lastSeenEventType = null;
+    _lastSeenEventRemaining = 0.0;
     setState(() {
       _floatingToastText = null;
       _floatingToastColor = null;
@@ -156,7 +236,7 @@ class _GameScreenState extends State<GameScreen>
     final engine = widget.engine;
 
     return ListenableBuilder(
-      listenable: engine,
+      listenable: Listenable.merge(<Listenable>[engine, _soundService]),
       builder: (context, _) {
         final state = engine.state;
         final isLowTime = state.remainingSeconds <= 20.0;
@@ -170,11 +250,13 @@ class _GameScreenState extends State<GameScreen>
               children: [
                 Column(
                   children: [
-                    // TOP HUD BAR (Balance, Streak, Speed 0.5x/1x/2x, Timer, Progress)
+                    // TOP HUD BAR (Balance, Streak, Speed 0.5x/1x/2x, Mute, Timer, Progress)
                     _TopArcadeHud(
                       state: state,
                       isLowTime: isLowTime,
+                      isMuted: _soundService.isMuted,
                       onSelectSpeed: engine.selectSpeed,
+                      onToggleMute: () => unawaited(_soundService.toggleMute()),
                       onReset: _handleReset,
                     ),
 
@@ -334,13 +416,17 @@ class _TopArcadeHud extends StatelessWidget {
   const _TopArcadeHud({
     required this.state,
     required this.isLowTime,
+    required this.isMuted,
     required this.onSelectSpeed,
+    required this.onToggleMute,
     required this.onReset,
   });
 
   final GameState state;
   final bool isLowTime;
+  final bool isMuted;
   final ValueChanged<double> onSelectSpeed;
+  final VoidCallback onToggleMute;
   final VoidCallback onReset;
 
   @override
@@ -494,14 +580,19 @@ class _TopArcadeHud extends StatelessWidget {
           ),
           const SizedBox(height: 6),
 
-          // Compact Speed Selector [ 0.5x | 1x | 2x ] + Millionaire progress
+          // Compact Speed Selector [ 0.5x | 1x | 2x ] + Sound Mute Toggle + Millionaire progress
           Row(
             children: [
               _SpeedSegmentedControl(
                 selectedSpeed: state.speedMultiplier,
                 onSelect: onSelectSpeed,
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 6),
+              _SoundMuteButton(
+                isMuted: isMuted,
+                onToggle: onToggleMute,
+              ),
+              const SizedBox(width: 8),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -546,6 +637,56 @@ class _TopArcadeHud extends StatelessWidget {
             ],
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _SoundMuteButton extends StatelessWidget {
+  const _SoundMuteButton({
+    required this.isMuted,
+    required this.onToggle,
+  });
+
+  final bool isMuted;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final activeColor = isMuted ? AppColors.textSecondary : AppColors.cyan;
+    return Tooltip(
+      message: isMuted ? 'Įjungti garsą' : 'Išjungti garsą',
+      child: InkWell(
+        key: const Key('sound_mute_button'),
+        borderRadius: BorderRadius.circular(9),
+        onTap: onToggle,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+          decoration: BoxDecoration(
+            color: isMuted
+                ? AppColors.surfaceElevated
+                : AppColors.cyan.withValues(alpha: 0.16),
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(
+              color: isMuted
+                  ? AppColors.border
+                  : AppColors.cyan.withValues(alpha: 0.85),
+            ),
+            boxShadow: isMuted
+                ? null
+                : [
+                    BoxShadow(
+                      color: AppColors.cyan.withValues(alpha: 0.25),
+                      blurRadius: 8,
+                    ),
+                  ],
+          ),
+          child: Icon(
+            isMuted ? Icons.volume_off : Icons.volume_up,
+            size: 16,
+            color: activeColor,
+          ),
+        ),
       ),
     );
   }
