@@ -5,7 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/models.dart';
 
 /// Complete serializable snapshot of an in-progress game session,
-/// including custom player profile and last city map position.
+/// including custom player profile, board position, dice state, and AI opponents.
 class GameSnapshot {
   GameSnapshot({
     required this.player,
@@ -14,8 +14,14 @@ class GameSnapshot {
     required this.positionCounter,
     PlayerProfile? profile,
     String? lastCityLocationId,
+    int? boardPosition,
+    int? lastDiceRoll,
+    List<AiOpponent>? aiOpponents,
   })  : profile = profile ?? player.profile,
-        lastCityLocationId = lastCityLocationId ?? player.lastCityLocationId;
+        lastCityLocationId = lastCityLocationId ?? player.lastCityLocationId,
+        boardPosition = boardPosition ?? player.boardPosition,
+        lastDiceRoll = lastDiceRoll ?? player.lastDiceRoll,
+        aiOpponents = aiOpponents ?? player.aiOpponents;
 
   final PlayerState player;
   final List<Asset> assets;
@@ -28,15 +34,31 @@ class GameSnapshot {
   /// Last visited building/location ID on the 2D city map.
   final String lastCityLocationId;
 
+  /// Current player tile index (0..15) on the 16-tile game board.
+  final int boardPosition;
+
+  /// Most recent dice roll value (1..6, or 0 before first roll).
+  final int lastDiceRoll;
+
+  /// Persisted positions and passive income progress of the 2 AI rivals.
+  final List<AiOpponent> aiOpponents;
+
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
-      'version': 2,
+      'version': 3,
       'profile': profile.toJson(),
       'lastCityLocationId': lastCityLocationId,
+      'boardPosition': boardPosition,
+      'lastDiceRoll': lastDiceRoll,
+      'aiOpponents':
+          aiOpponents.map((ai) => ai.toJson()).toList(growable: false),
       'player': player
           .copyWith(
             profile: profile,
             lastCityLocationId: lastCityLocationId,
+            boardPosition: boardPosition,
+            lastDiceRoll: lastDiceRoll,
+            aiOpponents: aiOpponents,
           )
           .toJson(),
       'assets': assets.map((a) => a.toJson()).toList(growable: false),
@@ -55,11 +77,25 @@ class GameSnapshot {
         : parsedPlayer.profile;
     final parsedLocation = (json['lastCityLocationId'] as String?) ??
         parsedPlayer.lastCityLocationId;
+    final parsedBoardPos = (json['boardPosition'] as num?)?.toInt() ??
+        parsedPlayer.boardPosition;
+    final parsedDice =
+        (json['lastDiceRoll'] as num?)?.toInt() ?? parsedPlayer.lastDiceRoll;
+
+    final rawAi = json['aiOpponents'] as List<dynamic>?;
+    final parsedAi = rawAi != null
+        ? rawAi
+            .map((item) => AiOpponent.fromJson(item as Map<String, dynamic>))
+            .toList(growable: false)
+        : parsedPlayer.aiOpponents;
 
     return GameSnapshot(
       player: parsedPlayer.copyWith(
         profile: parsedProfile,
         lastCityLocationId: parsedLocation,
+        boardPosition: parsedBoardPos,
+        lastDiceRoll: parsedDice,
+        aiOpponents: parsedAi,
       ),
       assets: rawAssets
           .map((item) => Asset.fromJson(item as Map<String, dynamic>))
@@ -68,6 +104,9 @@ class GameSnapshot {
       positionCounter: (json['positionCounter'] as num?)?.toInt() ?? 0,
       profile: parsedProfile,
       lastCityLocationId: parsedLocation,
+      boardPosition: parsedBoardPos,
+      lastDiceRoll: parsedDice,
+      aiOpponents: parsedAi,
     );
   }
 }

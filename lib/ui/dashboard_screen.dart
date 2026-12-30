@@ -22,12 +22,16 @@ class DashboardScreen extends StatefulWidget {
     super.key,
     required this.controller,
     this.onConfirmedNewGame,
+    this.embedded = false,
   });
 
   final GameController controller;
 
   /// Optional override invoked after confirming New Game (e.g., to return to SetupScreen).
   final Future<void> Function()? onConfirmedNewGame;
+
+  /// When true, renders as an embedded tab inside BoardGameScreen without duplicating AppBar/modals.
+  final bool embedded;
 
   @override
   State<DashboardScreen> createState() => _DashboardScreenState();
@@ -60,6 +64,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   void _handleControllerUpdate() {
+    if (widget.embedded) return;
     final pending = widget.controller.player.pendingLifeEvent;
     if (pending == null) {
       _shownPendingEventKey = null;
@@ -130,6 +135,120 @@ class _DashboardScreenState extends State<DashboardScreen> {
             !player.hasPendingLifeEvent &&
             player.actionPoints > 0;
 
+        final bodyContent = SafeArea(
+          top: !widget.embedded,
+          bottom: !widget.embedded,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final isWide = constraints.maxWidth >= 960;
+
+              return Column(
+                children: [
+                  Expanded(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (!widget.embedded) ...[
+                            HudHeader(controller: controller),
+                            if (player.isBurnedOut && !player.isGameOver) ...[
+                              const SizedBox(height: 12),
+                              const _BurnoutWarningBanner(),
+                            ],
+                          ],
+                          if (player.currentMacroEvent != null) ...[
+                            if (!widget.embedded) const SizedBox(height: 12),
+                            MacroNewsBanner(event: player.currentMacroEvent!),
+                          ],
+                          if (player.pendingLifeEvent != null &&
+                              !widget.embedded) ...[
+                            const SizedBox(height: 12),
+                            _PendingLifeEventBanner(
+                              title: player.pendingLifeEvent!.title,
+                              onOpen: () => showLifeEventDialog(
+                                context: context,
+                                controller: controller,
+                                event: player.pendingLifeEvent!,
+                              ),
+                            ),
+                          ],
+                          if (player.isGameOver && !widget.embedded) ...[
+                            const SizedBox(height: 12),
+                            _GameOverBanner(
+                              player: player,
+                              onRestart: () => controller.resetGame(),
+                            ),
+                          ],
+                          if (player.lastQuarterSummary != null) ...[
+                            const SizedBox(height: 12),
+                            _QuarterSummaryBanner(
+                              summary: player.lastQuarterSummary!,
+                            ),
+                          ],
+                          const SizedBox(height: 16),
+                          if (isWide)
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(
+                                  flex: 6,
+                                  child: _AssetsSection(
+                                    controller: controller,
+                                    canTrade: canTrade,
+                                  ),
+                                ),
+                                const SizedBox(width: 16),
+                                Expanded(
+                                  flex: 4,
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      ActionsCard(controller: controller),
+                                      const SizedBox(height: 16),
+                                      BankLoansCard(controller: controller),
+                                      const SizedBox(height: 16),
+                                      _FuturesSection(
+                                        controller: controller,
+                                        canTrade: canTrade,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            )
+                          else ...[
+                            ActionsCard(controller: controller),
+                            const SizedBox(height: 16),
+                            _AssetsSection(
+                              controller: controller,
+                              canTrade: canTrade,
+                            ),
+                            const SizedBox(height: 16),
+                            BankLoansCard(controller: controller),
+                            const SizedBox(height: 18),
+                            _FuturesSection(
+                              controller: controller,
+                              canTrade: canTrade,
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (!widget.embedded)
+                    _BottomActionBar(controller: controller),
+                ],
+              );
+            },
+          ),
+        );
+
+        if (widget.embedded) {
+          return bodyContent;
+        }
+
         return Scaffold(
           appBar: AppBar(
             title: const Text(
@@ -145,109 +264,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
               const SizedBox(width: 8),
             ],
           ),
-          body: SafeArea(
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final isWide = constraints.maxWidth >= 960;
-
-                return Column(
-                  children: [
-                    Expanded(
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.all(14),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            HudHeader(controller: controller),
-                            if (player.isBurnedOut && !player.isGameOver) ...[
-                              const SizedBox(height: 12),
-                              const _BurnoutWarningBanner(),
-                            ],
-                            if (player.currentMacroEvent != null) ...[
-                              const SizedBox(height: 12),
-                              MacroNewsBanner(event: player.currentMacroEvent!),
-                            ],
-                            if (player.pendingLifeEvent != null) ...[
-                              const SizedBox(height: 12),
-                              _PendingLifeEventBanner(
-                                title: player.pendingLifeEvent!.title,
-                                onOpen: () => showLifeEventDialog(
-                                  context: context,
-                                  controller: controller,
-                                  event: player.pendingLifeEvent!,
-                                ),
-                              ),
-                            ],
-                            if (player.isGameOver) ...[
-                              const SizedBox(height: 12),
-                              _GameOverBanner(
-                                player: player,
-                                onRestart: () => controller.resetGame(),
-                              ),
-                            ],
-                            if (player.lastQuarterSummary != null) ...[
-                              const SizedBox(height: 12),
-                              _QuarterSummaryBanner(
-                                summary: player.lastQuarterSummary!,
-                              ),
-                            ],
-                            const SizedBox(height: 16),
-                            if (isWide)
-                              Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Expanded(
-                                    flex: 6,
-                                    child: _AssetsSection(
-                                      controller: controller,
-                                      canTrade: canTrade,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 16),
-                                  Expanded(
-                                    flex: 4,
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.stretch,
-                                      children: [
-                                        ActionsCard(controller: controller),
-                                        const SizedBox(height: 16),
-                                        BankLoansCard(controller: controller),
-                                        const SizedBox(height: 16),
-                                        _FuturesSection(
-                                          controller: controller,
-                                          canTrade: canTrade,
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                              )
-                            else ...[
-                              ActionsCard(controller: controller),
-                              const SizedBox(height: 16),
-                              _AssetsSection(
-                                controller: controller,
-                                canTrade: canTrade,
-                              ),
-                              const SizedBox(height: 16),
-                              BankLoansCard(controller: controller),
-                              const SizedBox(height: 18),
-                              _FuturesSection(
-                                controller: controller,
-                                canTrade: canTrade,
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ),
-                    _BottomActionBar(controller: controller),
-                  ],
-                );
-              },
-            ),
-          ),
+          body: bodyContent,
         );
       },
     );

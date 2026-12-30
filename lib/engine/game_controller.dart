@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
+import '../data/board_data.dart';
 import '../data/city_properties.dart';
 import '../data/events_data.dart';
 import '../data/initial_assets.dart';
@@ -11,6 +12,31 @@ import 'futures_engine.dart';
 import 'loan_engine.dart';
 import 'market_engine.dart';
 import 'storage_service.dart';
+
+/// Outcome returned by [GameController.rollDice] describing board movement and tile effects.
+class DiceRollResult {
+  const DiceRollResult({
+    required this.diceValue,
+    required this.previousPosition,
+    required this.newPosition,
+    required this.landedTile,
+    required this.passedStart,
+    required this.messageLt,
+    this.cashDeltaApplied = 0.0,
+    this.energyDeltaApplied = 0,
+    this.triggeredLifeEvent = false,
+  });
+
+  final int diceValue;
+  final int previousPosition;
+  final int newPosition;
+  final BoardTile landedTile;
+  final bool passedStart;
+  final String messageLt;
+  final double cashDeltaApplied;
+  final int energyDeltaApplied;
+  final bool triggeredLifeEvent;
+}
 
 /// Central ChangeNotifier orchestrating game state, trading, loans, events,
 /// player activities, burnout penalties, city properties, custom profiles, and auto-save.
@@ -22,6 +48,7 @@ class GameController extends ChangeNotifier {
     this.storageService,
     List<Asset>? initialAssets,
     List<CityProperty>? cityProperties,
+    List<BoardTile>? boardTiles,
     PlayerState? initialPlayer,
     List<GameEvent>? macroEvents,
     List<GameEvent>? lifeEvents,
@@ -34,7 +61,15 @@ class GameController extends ChangeNotifier {
         _assets = List<Asset>.from(initialAssets ?? createInitialAssets()),
         _cityProperties =
             List<CityProperty>.from(cityProperties ?? createCityProperties()),
-        _player = initialPlayer ?? const PlayerState(),
+        _boardTiles = List<BoardTile>.from(boardTiles ?? createBoardTiles()),
+        _player = (initialPlayer ?? const PlayerState()).aiOpponents.isEmpty
+            ? (initialPlayer ?? const PlayerState()).copyWith(
+                aiOpponents: createInitialAiOpponents(
+                  targetExpenses:
+                      (initialPlayer ?? const PlayerState()).essentialExpenses,
+                ),
+              )
+            : initialPlayer!,
         _macroEvents = List<GameEvent>.from(macroEvents ?? createMacroEvents()),
         _lifeEvents = List<GameEvent>.from(lifeEvents ?? createLifeEvents()),
         _random = random ?? Random();
@@ -53,6 +88,7 @@ class GameController extends ChangeNotifier {
   final LoanEngine _loanEngine;
   final StorageService? storageService;
   final List<CityProperty> _cityProperties;
+  final List<BoardTile> _boardTiles;
   final List<GameEvent> _macroEvents;
   final List<GameEvent> _lifeEvents;
   final Random _random;
@@ -71,6 +107,9 @@ class GameController extends ChangeNotifier {
   PlayerState get player => _player;
   List<Asset> get assets => List<Asset>.unmodifiable(_assets);
   List<CityProperty> get cityProperties => List<CityProperty>.unmodifiable(_cityProperties);
+  List<BoardTile> get boardTiles => List<BoardTile>.unmodifiable(_boardTiles);
+  BoardTile get currentBoardTile =>
+      _boardTiles[_player.boardPosition % _boardTiles.length];
   MarketPhase get marketPhase => _marketEngine.currentPhase;
   MarketEngine get marketEngine => _marketEngine;
   FuturesEngine get futuresEngine => _futuresEngine;
@@ -85,14 +124,25 @@ class GameController extends ChangeNotifier {
       positionCounter: _positionCounter,
       profile: _player.profile,
       lastCityLocationId: _player.lastCityLocationId,
+      boardPosition: _player.boardPosition,
+      lastDiceRoll: _player.lastDiceRoll,
+      aiOpponents: _player.aiOpponents,
     );
   }
 
   /// Restores the controller state from a previously saved [GameSnapshot].
   void restoreSnapshot(GameSnapshot snapshot) {
+    final restoredAi = snapshot.aiOpponents.isNotEmpty
+        ? snapshot.aiOpponents
+        : createInitialAiOpponents(
+            targetExpenses: snapshot.player.essentialExpenses,
+          );
     _player = snapshot.player.copyWith(
       profile: snapshot.profile,
       lastCityLocationId: snapshot.lastCityLocationId,
+      boardPosition: snapshot.boardPosition % _boardTiles.length,
+      lastDiceRoll: snapshot.lastDiceRoll,
+      aiOpponents: restoredAi,
     );
     _assets = List<Asset>.from(snapshot.assets);
     _marketEngine.setPhase(snapshot.marketPhase);
@@ -140,12 +190,174 @@ class GameController extends ChangeNotifier {
     _player = PlayerState(
       profile: profile,
       lastCityLocationId: 'home',
+      boardPosition: 0,
+      lastDiceRoll: 0,
+      aiOpponents: createInitialAiOpponents(
+        targetExpenses: profile.quarterlyExpenses,
+      ),
       cash: profile.startingCash,
       quarterlySalary: profile.quarterlySalary,
       essentialExpenses: profile.quarterlyExpenses,
     );
     notifyListeners();
     await saveGame();
+  }
+
+  /// Rolls a 1–6 die, moves the player around the 16-tile board (`% 16`),
+  /// triggers [nextQuarter] when crossing or landing on tile 0 (STARTAS / ALGA),
+  /// applies instant tile effects, advances the 2 AI rivals, and auto-saves.
+  DiceRollResult? rollDice({
+    int? forcedDiceValue,
+    List<int>? forcedAiRolls,
+  }) {
+    if (_player.isGameOver || _player.hasPendingLifeEvent) return null;
+
+    final tileCount = _boardTiles.length;
+    final diceValue = (forcedDiceValue ?? (1 + _random.nextInt(6))).clamp(1, 6);
+    final previousPosition = _player.boardPosition;
+    final rawPosition = previousPosition + diceValue;
+    final passedStart = rawPosition >= tileCount;
+    final newPosition = rawPosition % tileCount;
+    final landedTile = _boardTiles[newPosition];
+
+    _player = _player.copyWith(
+      boardPosition: newPosition,
+      lastDiceRoll: diceValue,
+    );
+
+    if (passedStart) {
+      nextQuarter();
+    }
+
+    var cashDelta = 0.0;
+    var energyDelta = 0;
+    var triggeredLifeEvent = false;
+    final notes = <String>[
+      'Išridenta $diceValue → ${landedTile.title}',
+      if (passedStart) 'Kirtote STARTĄ (+naujas ketvirtis)',
+    ];
+
+    if (!_player.isGameOver) {
+      switch (landedTile.type) {
+        case BoardTileType.restEnergy:
+          final prevEnergy = _player.energy;
+          final nextEnergy = (prevEnergy + 15).clamp(0, 100);
+          energyDelta = nextEnergy - prevEnergy;
+          _player = _player.copyWith(energy: nextEnergy);
+          notes.add('+15% energijos nemokamai');
+        case BoardTileType.taxesExpenses:
+          final penalty = _player.cash > 0
+              ? min(300.0, _player.cash * 0.05)
+              : 0.0;
+          if (penalty > 0) {
+            cashDelta = -penalty;
+            _player = _player.copyWith(cash: _player.cash - penalty);
+            notes.add('Išlaidos: -${penalty.toStringAsFixed(0)} €');
+          } else {
+            notes.add('Išlaidos atidėtos (0 €)');
+          }
+        case BoardTileType.lifeEvent:
+          if (!_player.hasPendingLifeEvent && _lifeEvents.isNotEmpty) {
+            final event = _lifeEvents[_random.nextInt(_lifeEvents.length)];
+            _player = _player.copyWith(pendingLifeEvent: event);
+            triggeredLifeEvent = true;
+            notes.add('Naujas gyvenimo įvykis: ${event.title}');
+          }
+        case BoardTileType.marketNews:
+          notes.add('Rinkos fazė: ${marketPhase.displayNameLt}');
+        case BoardTileType.startSalary:
+        case BoardTileType.cryptoExchange:
+        case BoardTileType.stocksEtf:
+        case BoardTileType.realEstateBusiness:
+        case BoardTileType.futuresLeverage:
+        case BoardTileType.bankLoans:
+          break;
+      }
+    }
+
+    // Advance the 2 AI rivals along the same 16-tile board.
+    final updatedAi = _advanceAiOpponents(forcedAiRolls: forcedAiRolls);
+    _player = _player.copyWith(aiOpponents: updatedAi);
+
+    notifyListeners();
+    _triggerAutoSave();
+
+    return DiceRollResult(
+      diceValue: diceValue,
+      previousPosition: previousPosition,
+      newPosition: newPosition,
+      landedTile: landedTile,
+      passedStart: passedStart,
+      messageLt: notes.join(' • '),
+      cashDeltaApplied: cashDelta,
+      energyDeltaApplied: energyDelta,
+      triggeredLifeEvent: triggeredLifeEvent,
+    );
+  }
+
+  List<AiOpponent> _advanceAiOpponents({List<int>? forcedAiRolls}) {
+    final tileCount = _boardTiles.length;
+    final currentList = _player.aiOpponents.isEmpty
+        ? createInitialAiOpponents(targetExpenses: _player.essentialExpenses)
+        : _player.aiOpponents;
+
+    final updated = <AiOpponent>[];
+    for (var i = 0; i < currentList.length; i++) {
+      final ai = currentList[i];
+      final roll = (forcedAiRolls != null && i < forcedAiRolls.length)
+          ? forcedAiRolls[i].clamp(1, 6)
+          : (1 + _random.nextInt(6));
+      final rawPos = ai.boardPosition + roll;
+      final passedStart = rawPos >= tileCount;
+      final newPos = rawPos % tileCount;
+
+      var passiveIncome = ai.passiveIncome;
+      var targetExpenses = ai.targetExpenses;
+      var completedQuarters = ai.completedQuarters;
+
+      if (passedStart) {
+        completedQuarters += 1;
+        passiveIncome = max(
+          0.0,
+          passiveIncome + _computeAiQuarterlyGrowth(ai.riskProfile),
+        );
+        if (completedQuarters % 4 == 0) {
+          targetExpenses *= (1.0 + annualInflationRate);
+        }
+      }
+
+      updated.add(
+        ai.copyWith(
+          boardPosition: newPos,
+          lastDiceRoll: roll,
+          passiveIncome: passiveIncome,
+          targetExpenses: targetExpenses,
+          completedQuarters: completedQuarters,
+        ),
+      );
+    }
+
+    return List<AiOpponent>.unmodifiable(updated);
+  }
+
+  double _computeAiQuarterlyGrowth(AiRiskProfile profile) {
+    final rollFactor = _random.nextDouble();
+    switch (profile) {
+      case AiRiskProfile.cryptoAggressive:
+        return switch (marketPhase) {
+          MarketPhase.bull => 260.0 + rollFactor * 220.0,
+          MarketPhase.sideways => 80.0 + rollFactor * 110.0,
+          MarketPhase.bear => -50.0 + rollFactor * 130.0,
+          MarketPhase.crisis => -110.0 + rollFactor * 150.0,
+        };
+      case AiRiskProfile.etfSteady:
+        return switch (marketPhase) {
+          MarketPhase.bull => 170.0 + rollFactor * 120.0,
+          MarketPhase.sideways => 120.0 + rollFactor * 90.0,
+          MarketPhase.bear => 60.0 + rollFactor * 70.0,
+          MarketPhase.crisis => 30.0 + rollFactor * 60.0,
+        };
+    }
   }
 
   /// Persists the player's latest avatar location on the 2D city map.
@@ -1026,7 +1238,9 @@ class GameController extends ChangeNotifier {
     _positionCounter = 0;
     _marketEngine.setPhase(MarketPhase.bull);
     _assets = createInitialAssets();
-    _player = const PlayerState();
+    _player = PlayerState(
+      aiOpponents: createInitialAiOpponents(),
+    );
     notifyListeners();
     final storage = storageService;
     if (storage != null) {

@@ -4,7 +4,7 @@ import 'engine/game_controller.dart';
 import 'engine/storage_service.dart';
 import 'models/player_profile.dart';
 import 'ui/app_theme.dart';
-import 'ui/city_game_screen.dart';
+import 'ui/board_game_screen.dart';
 import 'ui/setup_screen.dart';
 
 void main() {
@@ -12,7 +12,7 @@ void main() {
   runApp(const RetireInTenYearsApp());
 }
 
-/// Root widget for the "Išeik į pensiją per 10 žaidimo metų" 2D futuristic city life game.
+/// Root widget for the "Išeik į pensiją per 10 žaidimo metų" futuristic board game.
 class RetireInTenYearsApp extends StatefulWidget {
   const RetireInTenYearsApp({
     super.key,
@@ -81,7 +81,7 @@ class _RetireInTenYearsAppState extends State<RetireInTenYearsApp> {
         ),
       );
     } else if (_hasActiveProfile) {
-      home = CityGameScreen(
+      home = BoardGameScreen(
         controller: _controller,
         onStartNewGameSetup: _returnToSetup,
       );

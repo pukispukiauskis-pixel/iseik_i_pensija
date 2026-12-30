@@ -1,3 +1,4 @@
+import 'ai_opponent.dart';
 import 'futures_position.dart';
 import 'game_event.dart';
 import 'loan.dart';
@@ -174,6 +175,9 @@ class PlayerState {
   const PlayerState({
     this.profile = const PlayerProfile(),
     this.lastCityLocationId = 'home',
+    this.boardPosition = 0,
+    this.lastDiceRoll = 0,
+    this.aiOpponents = const <AiOpponent>[],
     this.ownedPropertyIds = const <String>[],
     this.currentQuarter = 1,
     this.maxQuarters = 40,
@@ -209,6 +213,15 @@ class PlayerState {
 
   /// ID of the last city building location visited by the player's avatar.
   final String lastCityLocationId;
+
+  /// Current board tile index (0..15) on the 16-tile futuristic game board.
+  final int boardPosition;
+
+  /// Most recent dice roll value (1..6, or 0 before first roll).
+  final int lastDiceRoll;
+
+  /// Active AI rivals moving around the same 16-tile board.
+  final List<AiOpponent> aiOpponents;
 
   /// IDs of purchasable Real Estate / Business buildings currently owned on the city map.
   final List<String> ownedPropertyIds;
@@ -328,6 +341,9 @@ class PlayerState {
   PlayerState copyWith({
     PlayerProfile? profile,
     String? lastCityLocationId,
+    int? boardPosition,
+    int? lastDiceRoll,
+    List<AiOpponent>? aiOpponents,
     List<String>? ownedPropertyIds,
     int? currentQuarter,
     int? maxQuarters,
@@ -358,6 +374,9 @@ class PlayerState {
     return PlayerState(
       profile: profile ?? this.profile,
       lastCityLocationId: lastCityLocationId ?? this.lastCityLocationId,
+      boardPosition: boardPosition ?? this.boardPosition,
+      lastDiceRoll: lastDiceRoll ?? this.lastDiceRoll,
+      aiOpponents: aiOpponents ?? this.aiOpponents,
       ownedPropertyIds: ownedPropertyIds ?? this.ownedPropertyIds,
       currentQuarter: currentQuarter ?? this.currentQuarter,
       maxQuarters: maxQuarters ?? this.maxQuarters,
@@ -394,6 +413,10 @@ class PlayerState {
     return <String, dynamic>{
       'profile': profile.toJson(),
       'lastCityLocationId': lastCityLocationId,
+      'boardPosition': boardPosition,
+      'lastDiceRoll': lastDiceRoll,
+      'aiOpponents':
+          aiOpponents.map((ai) => ai.toJson()).toList(growable: false),
       'ownedPropertyIds': ownedPropertyIds,
       'currentQuarter': currentQuarter,
       'maxQuarters': maxQuarters,
@@ -443,6 +466,11 @@ class PlayerState {
         json['ownedPropertyIds'] as List<dynamic>? ?? const <dynamic>[];
     final ownedProperties = rawProperties.map((e) => e as String).toList();
 
+    final rawAi = json['aiOpponents'] as List<dynamic>? ?? const <dynamic>[];
+    final aiList = rawAi
+        .map((item) => AiOpponent.fromJson(item as Map<String, dynamic>))
+        .toList(growable: false);
+
     final profileJson = json['profile'] as Map<String, dynamic>?;
     final macroJson = json['currentMacroEvent'] as Map<String, dynamic>?;
     final pendingJson = json['pendingLifeEvent'] as Map<String, dynamic>?;
@@ -454,6 +482,9 @@ class PlayerState {
           ? PlayerProfile.fromJson(profileJson)
           : const PlayerProfile(),
       lastCityLocationId: (json['lastCityLocationId'] as String?) ?? 'home',
+      boardPosition: (json['boardPosition'] as num?)?.toInt() ?? 0,
+      lastDiceRoll: (json['lastDiceRoll'] as num?)?.toInt() ?? 0,
+      aiOpponents: aiList,
       ownedPropertyIds: List<String>.unmodifiable(ownedProperties),
       currentQuarter: (json['currentQuarter'] as num?)?.toInt() ?? 1,
       maxQuarters: (json['maxQuarters'] as num?)?.toInt() ?? 40,

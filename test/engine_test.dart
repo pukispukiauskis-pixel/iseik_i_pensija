@@ -843,4 +843,112 @@ void main() {
       expect(controller.quarterlyPassiveIncome, closeTo(480.0, 1e-9));
     });
   });
+
+  group('Phase 5 - Board Game, Dice Roll, AI Opponents & Save/Load', () {
+    test('rollDice moves player around 16-tile loop (% 16) and applies rest/tax tile effects', () {
+      final controller = GameController(
+        initialPlayer: const PlayerState(
+          cash: 5000.0,
+          energy: 70,
+          boardPosition: 0,
+        ),
+        enableRandomEvents: false,
+      );
+
+      expect(controller.boardTiles, hasLength(16));
+
+      // Roll 6 from 0 -> lands on tile 6 (Futures / Svertas), no quarter pass.
+      final res1 = controller.rollDice(forcedDiceValue: 6, forcedAiRolls: [3, 4]);
+      expect(res1, isNotNull);
+      expect(res1!.diceValue, 6);
+      expect(res1.newPosition, 6);
+      expect(res1.passedStart, isFalse);
+      expect(controller.player.boardPosition, 6);
+      expect(controller.player.lastDiceRoll, 6);
+      expect(controller.player.currentQuarter, 1);
+
+      // Roll 2 from 6 -> lands on tile 8 (Poilsis / Energija: +15% energy free).
+      final res2 = controller.rollDice(forcedDiceValue: 2, forcedAiRolls: [2, 2]);
+      expect(res2!.newPosition, 8);
+      expect(res2.landedTile.type, BoardTileType.restEnergy);
+      expect(controller.player.energy, 85);
+
+      // Roll 6 from 8 -> tile 14, then roll 1 -> tile 15 (Mokesčiai: min(300, 5% of 5000 = 250) = 250).
+      controller.rollDice(forcedDiceValue: 6, forcedAiRolls: [1, 1]);
+      final resTax = controller.rollDice(forcedDiceValue: 1, forcedAiRolls: [1, 1]);
+      expect(resTax!.newPosition, 15);
+      expect(resTax.landedTile.type, BoardTileType.taxesExpenses);
+      expect(controller.player.cash, closeTo(4750.0, 1e-9));
+    });
+
+    test('crossing or landing on tile 0 (STARTAS / ALGA) triggers nextQuarter automatically', () {
+      final controller = GameController(
+        initialPlayer: const PlayerState(
+          currentQuarter: 1,
+          cash: 5000.0,
+          quarterlySalary: 4500.0,
+          essentialExpenses: 3000.0,
+          boardPosition: 14,
+        ),
+        enableRandomEvents: false,
+      );
+
+      // From tile 14, rolling 5 wraps (14 + 5) % 16 = 3 and crosses START (0) => triggers nextQuarter!
+      final result = controller.rollDice(forcedDiceValue: 5, forcedAiRolls: [2, 3]);
+      expect(result, isNotNull);
+      expect(result!.passedStart, isTrue);
+      expect(result.newPosition, 3);
+      expect(controller.player.boardPosition, 3);
+      expect(controller.player.currentQuarter, 2);
+      // Salary (+4500) - Expenses (-3000) added to 5000 = 6500.
+      expect(controller.player.cash, closeTo(6500.0, 1e-9));
+    });
+
+    test('2 AI opponents move around the board, grow passive income, and persist via StorageService', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      const storage = StorageService();
+
+      final controller = GameController(
+        storageService: storage,
+        marketEngine: MarketEngine(random: Random(5)),
+        random: Random(5),
+        enableRandomEvents: false,
+      );
+
+      expect(controller.player.aiOpponents, hasLength(2));
+      expect(controller.player.aiOpponents[0].name, 'Saulius (Kripto)');
+      expect(controller.player.aiOpponents[1].name, 'Algirdas (ETF)');
+
+      // Roll 3 times so both AI opponents move and cross START (0) to grow passive income.
+      controller.rollDice(forcedDiceValue: 4, forcedAiRolls: [6, 6]);
+      expect(controller.player.aiOpponents[0].boardPosition, 6);
+      expect(controller.player.aiOpponents[1].boardPosition, 6);
+
+      controller.rollDice(forcedDiceValue: 4, forcedAiRolls: [6, 6]);
+      expect(controller.player.aiOpponents[0].boardPosition, 12);
+      expect(controller.player.aiOpponents[1].boardPosition, 12);
+
+      controller.rollDice(forcedDiceValue: 3, forcedAiRolls: [5, 5]);
+      // (12 + 5) % 16 = 1 => both crossed START and completed quarter 1!
+      expect(controller.player.aiOpponents[0].boardPosition, 1);
+      expect(controller.player.aiOpponents[1].boardPosition, 1);
+      expect(controller.player.aiOpponents[0].completedQuarters, 1);
+      expect(controller.player.aiOpponents[1].completedQuarters, 1);
+      expect(controller.player.aiOpponents[1].passiveIncome, greaterThan(0.0));
+
+      await controller.saveGame();
+
+      // Reload into fresh controller and verify boardPosition, lastDiceRoll, and AI rivals.
+      final restored = GameController(storageService: storage);
+      expect(await restored.loadSavedGame(), isTrue);
+      expect(restored.player.boardPosition, controller.player.boardPosition);
+      expect(restored.player.lastDiceRoll, 3);
+      expect(restored.player.aiOpponents, hasLength(2));
+      expect(restored.player.aiOpponents[0].boardPosition, 1);
+      expect(
+        restored.player.aiOpponents[1].passiveIncome,
+        closeTo(controller.player.aiOpponents[1].passiveIncome, 1e-9),
+      );
+    });
+  });
 }

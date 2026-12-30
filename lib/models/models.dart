@@ -1,4 +1,6 @@
+export 'ai_opponent.dart';
 export 'asset.dart';
+export 'board_tile.dart';
 export 'city_property.dart';
 export 'futures_position.dart';
 export 'game_event.dart';
