@@ -190,7 +190,11 @@ void main() {
         await tester.pumpWidget(
           MaterialApp(
             theme: AppTheme.darkTheme,
-            home: GameScreen(engine: engine, autoStartTicker: false),
+            home: GameScreen(
+              engine: engine,
+              autoStartTicker: false,
+              checkUpdatesOnStart: false,
+            ),
           ),
         );
 

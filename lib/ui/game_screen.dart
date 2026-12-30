@@ -5,9 +5,11 @@ import 'package:material_ui/material_ui.dart';
 
 import '../engine/trading_engine.dart';
 import '../models/models.dart';
+import '../services/update_service.dart';
 import 'app_theme.dart';
 import 'formatters.dart';
 import 'live_chart_painter.dart';
+import 'update_dialog.dart';
 import 'widgets/end_game_overlay.dart';
 
 /// Main futuristic OLED arcade trading screen driven at 60 FPS via a Flutter Ticker.
@@ -16,12 +18,20 @@ class GameScreen extends StatefulWidget {
     super.key,
     required this.engine,
     this.autoStartTicker = true,
+    this.checkUpdatesOnStart = true,
+    this.updateService = const UpdateService(),
   });
 
   final TradingEngine engine;
 
   /// Automatically starts the 60 FPS price simulation ticker when mounted.
   final bool autoStartTicker;
+
+  /// Whether to silently check GitHub Releases for a newer version once on launch.
+  final bool checkUpdatesOnStart;
+
+  /// Service used to check for newer GitHub Releases.
+  final UpdateService updateService;
 
   @override
   State<GameScreen> createState() => _GameScreenState();
@@ -37,6 +47,7 @@ class _GameScreenState extends State<GameScreen>
   String? _floatingToastText;
   Color? _floatingToastColor;
   Timer? _toastTimer;
+  bool _hasCheckedUpdates = false;
 
   @override
   void initState() {
@@ -47,6 +58,19 @@ class _GameScreenState extends State<GameScreen>
     if (widget.autoStartTicker) {
       _ticker.start();
     }
+    if (widget.checkUpdatesOnStart && !_hasCheckedUpdates) {
+      _hasCheckedUpdates = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        unawaited(_checkForUpdates());
+      });
+    }
+  }
+
+  Future<void> _checkForUpdates() async {
+    final updateInfo = await widget.updateService.checkForUpdate();
+    if (updateInfo == null || !mounted) return;
+    await showUpdateDialog(context: context, info: updateInfo);
   }
 
   void _handleEngineUpdate() {
