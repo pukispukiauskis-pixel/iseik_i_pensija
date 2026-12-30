@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 
+import '../data/city_properties.dart';
 import '../data/events_data.dart';
 import '../data/initial_assets.dart';
 import '../models/models.dart';
@@ -12,7 +13,7 @@ import 'market_engine.dart';
 import 'storage_service.dart';
 
 /// Central ChangeNotifier orchestrating game state, trading, loans, events,
-/// player activities, burnout penalties, and auto-save persistence.
+/// player activities, burnout penalties, city properties, custom profiles, and auto-save.
 class GameController extends ChangeNotifier {
   GameController({
     MarketEngine? marketEngine,
@@ -20,6 +21,7 @@ class GameController extends ChangeNotifier {
     LoanEngine? loanEngine,
     this.storageService,
     List<Asset>? initialAssets,
+    List<CityProperty>? cityProperties,
     PlayerState? initialPlayer,
     List<GameEvent>? macroEvents,
     List<GameEvent>? lifeEvents,
@@ -30,6 +32,8 @@ class GameController extends ChangeNotifier {
         _futuresEngine = futuresEngine ?? const FuturesEngine(),
         _loanEngine = loanEngine ?? const LoanEngine(),
         _assets = List<Asset>.from(initialAssets ?? createInitialAssets()),
+        _cityProperties =
+            List<CityProperty>.from(cityProperties ?? createCityProperties()),
         _player = initialPlayer ?? const PlayerState(),
         _macroEvents = List<GameEvent>.from(macroEvents ?? createMacroEvents()),
         _lifeEvents = List<GameEvent>.from(lifeEvents ?? createLifeEvents()),
@@ -41,10 +45,14 @@ class GameController extends ChangeNotifier {
   /// Annual essential expenses inflation rate applied in Q4 (+4%).
   static const double annualInflationRate = 0.04;
 
+  /// Discount applied to purchasable city Real Estate & Business buildings during a Crisis.
+  static const double crisisPropertyDiscount = 0.20;
+
   final MarketEngine _marketEngine;
   final FuturesEngine _futuresEngine;
   final LoanEngine _loanEngine;
   final StorageService? storageService;
+  final List<CityProperty> _cityProperties;
   final List<GameEvent> _macroEvents;
   final List<GameEvent> _lifeEvents;
   final Random _random;
@@ -62,6 +70,7 @@ class GameController extends ChangeNotifier {
 
   PlayerState get player => _player;
   List<Asset> get assets => List<Asset>.unmodifiable(_assets);
+  List<CityProperty> get cityProperties => List<CityProperty>.unmodifiable(_cityProperties);
   MarketPhase get marketPhase => _marketEngine.currentPhase;
   MarketEngine get marketEngine => _marketEngine;
   FuturesEngine get futuresEngine => _futuresEngine;
@@ -74,12 +83,17 @@ class GameController extends ChangeNotifier {
       assets: List<Asset>.unmodifiable(_assets),
       marketPhase: _marketEngine.currentPhase,
       positionCounter: _positionCounter,
+      profile: _player.profile,
+      lastCityLocationId: _player.lastCityLocationId,
     );
   }
 
   /// Restores the controller state from a previously saved [GameSnapshot].
   void restoreSnapshot(GameSnapshot snapshot) {
-    _player = snapshot.player;
+    _player = snapshot.player.copyWith(
+      profile: snapshot.profile,
+      lastCityLocationId: snapshot.lastCityLocationId,
+    );
     _assets = List<Asset>.from(snapshot.assets);
     _marketEngine.setPhase(snapshot.marketPhase);
     _positionCounter = snapshot.positionCounter;
@@ -118,6 +132,30 @@ class GameController extends ChangeNotifier {
     return _persistQueue;
   }
 
+  /// Starts a fresh 40-quarter session initialized with a custom [PlayerProfile].
+  Future<void> startNewGameWithProfile(PlayerProfile profile) async {
+    _positionCounter = 0;
+    _marketEngine.setPhase(MarketPhase.bull);
+    _assets = createInitialAssets();
+    _player = PlayerState(
+      profile: profile,
+      lastCityLocationId: 'home',
+      cash: profile.startingCash,
+      quarterlySalary: profile.quarterlySalary,
+      essentialExpenses: profile.quarterlyExpenses,
+    );
+    notifyListeners();
+    await saveGame();
+  }
+
+  /// Persists the player's latest avatar location on the 2D city map.
+  void updateCityLocation(String locationId) {
+    if (_player.lastCityLocationId == locationId) return;
+    _player = _player.copyWith(lastCityLocationId: locationId);
+    notifyListeners();
+    _triggerAutoSave();
+  }
+
   /// Returns an asset by [id], or null if not found.
   Asset? assetById(String id) {
     for (final asset in _assets) {
@@ -126,9 +164,46 @@ class GameController extends ChangeNotifier {
     return null;
   }
 
-  /// Current expected quarterly passive income from all spot holdings.
+  /// Returns a purchasable city property by [id], or null if not found.
+  CityProperty? propertyById(String id) {
+    for (final prop in _cityProperties) {
+      if (prop.id == id) return prop;
+    }
+    return null;
+  }
+
+  /// Effective purchase price for a [CityProperty] (20% discount during MarketPhase.crisis).
+  double propertyPurchasePrice(CityProperty property) {
+    if (marketPhase == MarketPhase.crisis) {
+      return property.basePrice * (1.0 - crisisPropertyDiscount);
+    }
+    return property.basePrice;
+  }
+
+  /// Liquidation / resale price for an owned [CityProperty] (90% of current market price).
+  double propertySellPrice(CityProperty property) =>
+      propertyPurchasePrice(property) * 0.90;
+
+  /// Quarterly passive cashflow generated by owned Real Estate & Business city properties.
+  double get quarterlyPropertyIncome =>
+      _calculatePropertyIncome(_player.ownedPropertyIds);
+
+  /// Current market value of all owned city properties.
+  double get totalPropertiesValue {
+    var total = 0.0;
+    for (final id in _player.ownedPropertyIds) {
+      final prop = propertyById(id);
+      if (prop != null) {
+        total += propertyPurchasePrice(prop);
+      }
+    }
+    return total;
+  }
+
+  /// Current expected quarterly passive income from spot holdings + owned city properties.
   double get quarterlyPassiveIncome =>
-      _calculatePassiveIncome(_player.holdings, _assetsById());
+      _calculateSpotPassiveIncome(_player.holdings, _assetsById()) +
+      quarterlyPropertyIncome;
 
   /// Current quarterly loan interest across all active loans (`principal * annualRate / 4`).
   double get quarterlyLoanInterest => _loanEngine.calculateQuarterlyInterest(
@@ -180,9 +255,92 @@ class GameController extends ChangeNotifier {
     return total;
   }
 
-  /// Total player net worth (cash + spot portfolio + futures equity - loan debt).
+  /// Total player net worth (cash + spot + futures equity + city properties - loan debt).
   double get netWorth =>
-      _player.cash + totalSpotValue + totalFuturesEquity - _player.totalLoanDebt;
+      _player.cash +
+      totalSpotValue +
+      totalFuturesEquity +
+      totalPropertiesValue -
+      _player.totalLoanDebt;
+
+  /// Purchases a Real Estate / Business building on the city map (costs 1 action point by default).
+  String? buyCityProperty(
+    String propertyId, {
+    bool consumeActionPoint = true,
+  }) {
+    if (_player.isGameOver) {
+      return 'Žaidimas jau baigėsi.';
+    }
+    if (_player.hasPendingLifeEvent) {
+      return 'Pirmiausia išspręskite aktyvų gyvenimo įvykį.';
+    }
+    if (consumeActionPoint && _player.actionPoints <= 0) {
+      return 'Nebeliko veiksmų taškų šiam ketvirčiui.';
+    }
+
+    final property = propertyById(propertyId);
+    if (property == null) {
+      return 'Pastatas nerastas.';
+    }
+    if (_player.ownsProperty(propertyId)) {
+      return 'Šis pastatas jau priklauso jums.';
+    }
+
+    final price = propertyPurchasePrice(property);
+    if (price > _player.cash + 1e-6) {
+      return 'Nepakanka grynųjų šio pastato įsigijimui.';
+    }
+
+    final updatedOwned = List<String>.unmodifiable(
+      <String>[..._player.ownedPropertyIds, propertyId],
+    );
+
+    _player = _player.copyWith(
+      cash: _player.cash - price,
+      ownedPropertyIds: updatedOwned,
+      actionPoints:
+          consumeActionPoint ? _player.actionPoints - 1 : _player.actionPoints,
+    );
+    notifyListeners();
+    _triggerAutoSave();
+    return null;
+  }
+
+  /// Sells an owned city property back to the market at 90% of its current valuation.
+  String? sellCityProperty(
+    String propertyId, {
+    bool consumeActionPoint = true,
+  }) {
+    if (_player.isGameOver) {
+      return 'Žaidimas jau baigėsi.';
+    }
+    if (_player.hasPendingLifeEvent) {
+      return 'Pirmiausia išspręskite aktyvų gyvenimo įvykį.';
+    }
+    if (consumeActionPoint && _player.actionPoints <= 0) {
+      return 'Nebeliko veiksmų taškų šiam ketvirčiui.';
+    }
+
+    final property = propertyById(propertyId);
+    if (property == null || !_player.ownsProperty(propertyId)) {
+      return 'Šis pastatas jums nepriklauso.';
+    }
+
+    final proceeds = propertySellPrice(property);
+    final updatedOwned = List<String>.unmodifiable(
+      _player.ownedPropertyIds.where((id) => id != propertyId),
+    );
+
+    _player = _player.copyWith(
+      cash: _player.cash + proceeds,
+      ownedPropertyIds: updatedOwned,
+      actionPoints:
+          consumeActionPoint ? _player.actionPoints - 1 : _player.actionPoints,
+    );
+    notifyListeners();
+    _triggerAutoSave();
+    return null;
+  }
 
   /// Checks whether the player can currently execute [actionType].
   bool canPerformPlayerAction(PlayerActionType actionType) {
@@ -594,7 +752,8 @@ class GameController extends ChangeNotifier {
     if (cash < 0 && status == GameStatus.playing) {
       final assetsMap = _assetsById();
       final sellableAssets = _calculateSpotValue(_player.holdings, assetsMap) +
-          _calculateFuturesEquity(_player.futuresPositions, assetsMap);
+          _calculateFuturesEquity(_player.futuresPositions, assetsMap) +
+          totalPropertiesValue;
       final remainingEmergency =
           _loanEngine.remainingLimit(loans, LoanType.emergency);
       if (autoEmergencyLoan &&
@@ -624,7 +783,7 @@ class GameController extends ChangeNotifier {
   /// Executes the full quarterly turn sequence:
   /// 1. Evaluate burnout (energy < 20% => only 1 AP in the next quarter instead of 3) & Macro card ->
   ///    update loan rates, market phase, prices, priceHistory -> Futures liquidations & funding fees.
-  /// 2. Add quarterly salary + passive income, subtract essential expenses and quarterly loan interest.
+  /// 2. Add quarterly salary + passive income (spot + city properties), subtract expenses & loan interest.
   /// 3. If Q4: apply 15% tax on positive yearly realized profit and increase essential expenses by +4%.
   /// 4. Auto-apply Emergency loan if cash < 0 (when enabled) -> check victory (passive >= total expenses)
   ///    or defeat (bankruptcy / quarter 40).
@@ -728,8 +887,10 @@ class GameController extends ChangeNotifier {
         _player.yearlyRealizedProfit + futuresStep.realizedPnlFromLiquidations;
     var totalTaxPaid = _player.totalTaxPaid;
 
-    // Step 2: Add quarterly salary + passive income, subtract essential expenses & loan interest.
-    final passiveIncome = _calculatePassiveIncome(_player.holdings, assetsMap);
+    // Step 2: Add quarterly salary + passive income (spot + properties), subtract expenses & loan interest.
+    final passiveIncome =
+        _calculateSpotPassiveIncome(_player.holdings, assetsMap) +
+            _calculatePropertyIncome(_player.ownedPropertyIds);
     final loanInterestPaid = _loanEngine.calculateQuarterlyInterest(
       loans: loans,
       investmentAnnualRate: investmentRate,
@@ -781,7 +942,8 @@ class GameController extends ChangeNotifier {
         futuresStep.survivingPositions,
         assetsMap,
       );
-      final sellableAssets = updatedSpotValue + updatedFuturesEquity;
+      final sellableAssets =
+          updatedSpotValue + updatedFuturesEquity + totalPropertiesValue;
       final updatedLoanDebt =
           loans.fold<double>(0.0, (sum, loan) => sum + loan.principal);
       final liquidatableNetWorth = cash + sellableAssets - updatedLoanDebt;
@@ -875,7 +1037,7 @@ class GameController extends ChangeNotifier {
   Map<String, Asset> _assetsById() =>
       {for (final asset in _assets) asset.id: asset};
 
-  double _calculatePassiveIncome(
+  double _calculateSpotPassiveIncome(
     Map<String, SpotHolding> holdings,
     Map<String, Asset> assetsMap,
   ) {
@@ -884,6 +1046,17 @@ class GameController extends ChangeNotifier {
       final asset = assetsMap[holding.assetId];
       if (asset != null) {
         total += holding.quantity * asset.price * asset.quarterlyYield;
+      }
+    }
+    return total;
+  }
+
+  double _calculatePropertyIncome(List<String> ownedIds) {
+    var total = 0.0;
+    for (final id in ownedIds) {
+      final prop = propertyById(id);
+      if (prop != null) {
+        total += prop.quarterlyPassiveIncome;
       }
     }
     return total;

@@ -782,4 +782,65 @@ void main() {
       expect(await storage.loadGame(), isNull);
     });
   });
+
+  group('Phase 4 - Custom Profile, City Properties & Snapshot', () {
+    test('startNewGameWithProfile sets quarterly salary = monthly * 3, expenses = monthly * 3, and saves profile', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      const storage = StorageService();
+      final controller = GameController(storageService: storage);
+
+      const customProfile = PlayerProfile(
+        playerName: 'Tomas',
+        monthlySalary: 2400.0,
+        monthlyExpenses: 1350.0,
+        startingCash: 9500.0,
+        avatarStyle: AvatarStyle.emerald,
+      );
+
+      await controller.startNewGameWithProfile(customProfile);
+
+      expect(controller.player.profile.playerName, 'Tomas');
+      expect(controller.player.profile.avatarStyle, AvatarStyle.emerald);
+      expect(controller.player.quarterlySalary, closeTo(7200.0, 1e-9));
+      expect(controller.player.essentialExpenses, closeTo(4050.0, 1e-9));
+      expect(controller.player.cash, closeTo(9500.0, 1e-9));
+      expect(controller.player.lastCityLocationId, 'home');
+
+      // Walk to the Bank and confirm snapshot restores profile & city position.
+      controller.updateCityLocation('bank');
+      await controller.saveGame();
+
+      final restored = GameController(storageService: storage);
+      expect(await restored.loadSavedGame(), isTrue);
+      expect(restored.player.profile.playerName, 'Tomas');
+      expect(restored.player.profile.avatarStyle, AvatarStyle.emerald);
+      expect(restored.player.profile.monthlySalary, closeTo(2400.0, 1e-9));
+      expect(restored.player.profile.monthlyExpenses, closeTo(1350.0, 1e-9));
+      expect(restored.player.lastCityLocationId, 'bank');
+    });
+
+    test('city properties apply 20% discount in Crisis and add passive income toward retirement', () {
+      final controller = GameController(
+        initialPlayer: const PlayerState(
+          cash: 25000.0,
+          essentialExpenses: 400.0,
+        ),
+        enableRandomEvents: false,
+      );
+
+      final apt = controller.propertyById('prop_rental_apt')!;
+      expect(controller.propertyPurchasePrice(apt), closeTo(18000.0, 1e-9));
+
+      // Switch to Crisis -> 20% discount (18,000 * 0.80 = 14,400).
+      controller.marketEngine.setPhase(MarketPhase.crisis);
+      expect(controller.propertyPurchasePrice(apt), closeTo(14400.0, 1e-9));
+
+      final buyErr = controller.buyCityProperty(apt.id);
+      expect(buyErr, isNull);
+      expect(controller.player.ownsProperty(apt.id), isTrue);
+      expect(controller.player.cash, closeTo(10600.0, 1e-9));
+      expect(controller.quarterlyPropertyIncome, closeTo(480.0, 1e-9));
+      expect(controller.quarterlyPassiveIncome, closeTo(480.0, 1e-9));
+    });
+  });
 }

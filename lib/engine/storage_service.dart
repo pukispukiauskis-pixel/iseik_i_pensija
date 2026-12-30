@@ -4,24 +4,41 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/models.dart';
 
-/// Complete serializable snapshot of an in-progress game session.
+/// Complete serializable snapshot of an in-progress game session,
+/// including custom player profile and last city map position.
 class GameSnapshot {
-  const GameSnapshot({
+  GameSnapshot({
     required this.player,
     required this.assets,
     required this.marketPhase,
     required this.positionCounter,
-  });
+    PlayerProfile? profile,
+    String? lastCityLocationId,
+  })  : profile = profile ?? player.profile,
+        lastCityLocationId = lastCityLocationId ?? player.lastCityLocationId;
 
   final PlayerState player;
   final List<Asset> assets;
   final MarketPhase marketPhase;
   final int positionCounter;
 
+  /// Custom player profile (name, avatar style, starting monthly salary/expenses/cash).
+  final PlayerProfile profile;
+
+  /// Last visited building/location ID on the 2D city map.
+  final String lastCityLocationId;
+
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
-      'version': 1,
-      'player': player.toJson(),
+      'version': 2,
+      'profile': profile.toJson(),
+      'lastCityLocationId': lastCityLocationId,
+      'player': player
+          .copyWith(
+            profile: profile,
+            lastCityLocationId: lastCityLocationId,
+          )
+          .toJson(),
       'assets': assets.map((a) => a.toJson()).toList(growable: false),
       'marketPhase': marketPhase.toJson(),
       'positionCounter': positionCounter,
@@ -30,13 +47,27 @@ class GameSnapshot {
 
   factory GameSnapshot.fromJson(Map<String, dynamic> json) {
     final rawAssets = json['assets'] as List<dynamic>? ?? const <dynamic>[];
+    final parsedPlayer =
+        PlayerState.fromJson(json['player'] as Map<String, dynamic>);
+    final profileJson = json['profile'] as Map<String, dynamic>?;
+    final parsedProfile = profileJson != null
+        ? PlayerProfile.fromJson(profileJson)
+        : parsedPlayer.profile;
+    final parsedLocation = (json['lastCityLocationId'] as String?) ??
+        parsedPlayer.lastCityLocationId;
+
     return GameSnapshot(
-      player: PlayerState.fromJson(json['player'] as Map<String, dynamic>),
+      player: parsedPlayer.copyWith(
+        profile: parsedProfile,
+        lastCityLocationId: parsedLocation,
+      ),
       assets: rawAssets
           .map((item) => Asset.fromJson(item as Map<String, dynamic>))
           .toList(growable: false),
       marketPhase: MarketPhase.fromJson(json['marketPhase'] as String?),
       positionCounter: (json['positionCounter'] as num?)?.toInt() ?? 0,
+      profile: parsedProfile,
+      lastCityLocationId: parsedLocation,
     );
   }
 }

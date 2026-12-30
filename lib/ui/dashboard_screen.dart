@@ -21,9 +21,13 @@ class DashboardScreen extends StatefulWidget {
   const DashboardScreen({
     super.key,
     required this.controller,
+    this.onConfirmedNewGame,
   });
 
   final GameController controller;
+
+  /// Optional override invoked after confirming New Game (e.g., to return to SetupScreen).
+  final Future<void> Function()? onConfirmedNewGame;
 
   @override
   State<DashboardScreen> createState() => _DashboardScreenState();
@@ -106,7 +110,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
 
     if (confirmed == true) {
-      await widget.controller.resetGame();
+      if (widget.onConfirmedNewGame != null) {
+        await widget.onConfirmedNewGame!();
+      } else {
+        await widget.controller.resetGame();
+      }
     }
   }
 

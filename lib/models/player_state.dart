@@ -2,6 +2,7 @@ import 'futures_position.dart';
 import 'game_event.dart';
 import 'loan.dart';
 import 'market_phase.dart';
+import 'player_profile.dart';
 
 /// Overall lifecycle state of the current game session.
 enum GameStatus {
@@ -168,9 +169,12 @@ class QuarterSummary {
   }
 }
 
-/// Immutable snapshot of all player financial and progression state.
+/// Immutable snapshot of all player financial, profile, and city progression state.
 class PlayerState {
   const PlayerState({
+    this.profile = const PlayerProfile(),
+    this.lastCityLocationId = 'home',
+    this.ownedPropertyIds = const <String>[],
     this.currentQuarter = 1,
     this.maxQuarters = 40,
     this.cash = 5000.0,
@@ -199,6 +203,15 @@ class PlayerState {
 
   /// Reduced action points awarded when entering a quarter in burnout.
   static const int burnoutActionPoints = 1;
+
+  /// Custom player profile (name, initial monthly salary/expenses, avatar style).
+  final PlayerProfile profile;
+
+  /// ID of the last city building location visited by the player's avatar.
+  final String lastCityLocationId;
+
+  /// IDs of purchasable Real Estate / Business buildings currently owned on the city map.
+  final List<String> ownedPropertyIds;
 
   /// Current quarter index (1..40, corresponding to Year 1 Q1 through Year 10 Q4).
   final int currentQuarter;
@@ -265,6 +278,20 @@ class PlayerState {
   /// 1-indexed quarter within the current year (1..4).
   int get quarterInYear => ((currentQuarter - 1) % 4) + 1;
 
+  /// Lithuanian seasonal name corresponding to Q1..Q4.
+  String get seasonNameLt {
+    switch (quarterInYear) {
+      case 1:
+        return 'Pavasaris';
+      case 2:
+        return 'Vasara';
+      case 3:
+        return 'Ruduo';
+      default:
+        return 'Žiema';
+    }
+  }
+
   /// Whether the current quarter is Q4 (annual tax and inflation trigger).
   bool get isQ4 => quarterInYear == 4;
 
@@ -276,6 +303,9 @@ class PlayerState {
 
   /// Whether energy is critically low (< 20%) and will trigger burnout next quarter.
   bool get isBurnoutRisk => energy < burnoutEnergyThreshold;
+
+  /// Whether the player owns the city property identified by [propertyId].
+  bool ownsProperty(String propertyId) => ownedPropertyIds.contains(propertyId);
 
   /// Held spot quantity for [assetId].
   double quantityOf(String assetId) => holdings[assetId]?.quantity ?? 0.0;
@@ -296,6 +326,9 @@ class PlayerState {
   double get emergencyLoanBalance => loanBalanceOf(LoanType.emergency);
 
   PlayerState copyWith({
+    PlayerProfile? profile,
+    String? lastCityLocationId,
+    List<String>? ownedPropertyIds,
     int? currentQuarter,
     int? maxQuarters,
     double? cash,
@@ -323,6 +356,9 @@ class PlayerState {
     bool clearLastQuarterSummary = false,
   }) {
     return PlayerState(
+      profile: profile ?? this.profile,
+      lastCityLocationId: lastCityLocationId ?? this.lastCityLocationId,
+      ownedPropertyIds: ownedPropertyIds ?? this.ownedPropertyIds,
       currentQuarter: currentQuarter ?? this.currentQuarter,
       maxQuarters: maxQuarters ?? this.maxQuarters,
       cash: cash ?? this.cash,
@@ -356,6 +392,9 @@ class PlayerState {
 
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
+      'profile': profile.toJson(),
+      'lastCityLocationId': lastCityLocationId,
+      'ownedPropertyIds': ownedPropertyIds,
       'currentQuarter': currentQuarter,
       'maxQuarters': maxQuarters,
       'cash': cash,
@@ -400,12 +439,22 @@ class PlayerState {
         .map((item) => Loan.fromJson(item as Map<String, dynamic>))
         .toList(growable: false);
 
+    final rawProperties =
+        json['ownedPropertyIds'] as List<dynamic>? ?? const <dynamic>[];
+    final ownedProperties = rawProperties.map((e) => e as String).toList();
+
+    final profileJson = json['profile'] as Map<String, dynamic>?;
     final macroJson = json['currentMacroEvent'] as Map<String, dynamic>?;
     final pendingJson = json['pendingLifeEvent'] as Map<String, dynamic>?;
     final lastEventJson = json['lastEvent'] as Map<String, dynamic>?;
     final summaryJson = json['lastQuarterSummary'] as Map<String, dynamic>?;
 
     return PlayerState(
+      profile: profileJson != null
+          ? PlayerProfile.fromJson(profileJson)
+          : const PlayerProfile(),
+      lastCityLocationId: (json['lastCityLocationId'] as String?) ?? 'home',
+      ownedPropertyIds: List<String>.unmodifiable(ownedProperties),
       currentQuarter: (json['currentQuarter'] as num?)?.toInt() ?? 1,
       maxQuarters: (json['maxQuarters'] as num?)?.toInt() ?? 40,
       cash: (json['cash'] as num?)?.toDouble() ?? 5000.0,

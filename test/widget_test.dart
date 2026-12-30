@@ -5,7 +5,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:iseik_i_pensija/engine/engine.dart';
 import 'package:iseik_i_pensija/models/models.dart';
 import 'package:iseik_i_pensija/ui/app_theme.dart';
+import 'package:iseik_i_pensija/ui/city_game_screen.dart';
 import 'package:iseik_i_pensija/ui/dashboard_screen.dart';
+import 'package:iseik_i_pensija/ui/setup_screen.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
@@ -107,5 +109,60 @@ void main() {
     expect(find.text('Perdegimo rizika'), findsOneWidget);
     expect(find.text('15%'), findsOneWidget);
     expect(find.textContaining('Perdegimas!'), findsOneWidget);
+  });
+
+  testWidgets('SetupScreen creates custom profile and CityGameScreen renders on mobile & desktop',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    PlayerProfile? submitted;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.darkTheme,
+        home: SetupScreen(
+          onStartGame: (profile) => submitted = profile,
+        ),
+      ),
+    );
+
+    expect(find.text('Susikurk savo finansinį profilį'), findsOneWidget);
+    expect(find.text('PRADĖTI GYVENIMĄ MIESTE'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('PRADĖTI GYVENIMĄ MIESTE'));
+    await tester.tap(find.text('PRADĖTI GYVENIMĄ MIESTE'));
+    await tester.pumpAndSettle();
+
+    expect(submitted, isNotNull);
+    expect(submitted!.quarterlySalary, closeTo(4500.0, 1e-9));
+    expect(submitted!.quarterlyExpenses, closeTo(3000.0, 1e-9));
+
+    final controller = GameController(enableRandomEvents: false);
+    await controller.startNewGameWithProfile(submitted!);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.darkTheme,
+        home: CityGameScreen(
+          controller: controller,
+          onStartNewGameSetup: () {},
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(find.text('Tavo Butas'), findsOneWidget);
+    expect(find.text('Biuras'), findsOneWidget);
+    expect(find.text('Akademija'), findsOneWidget);
+    expect(find.text('Bankas'), findsOneWidget);
+    expect(find.text('Išmanusis telefonas / Birža'), findsOneWidget);
+    expect(find.text('Kitas sezonas (Ketvirtis)'), findsOneWidget);
+
+    // Also verify narrow Android viewport renders without layout overflow.
+    tester.view.physicalSize = const Size(360, 800);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('Išmanusis telefonas / Birža'), findsOneWidget);
   });
 }
