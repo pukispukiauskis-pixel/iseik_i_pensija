@@ -1,33 +1,53 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../../models/run_state.dart';
+import '../../models/game_state.dart';
 import '../app_theme.dart';
 import '../formatters.dart';
 
-/// Victory ("Tu įveikei Juodąją Gulbę") or Bankruptcy end-of-run overlay with procedural emblem.
+/// End-of-session overlay showing LIQUIDATION, TIME UP, or MILLIONAIRE victory.
 class EndGameOverlay extends StatelessWidget {
   const EndGameOverlay({
     super.key,
     required this.state,
-    required this.onRestart,
+    required this.onPlayAgain,
   });
 
-  final RunState state;
-  final VoidCallback onRestart;
+  final GameState state;
+  final VoidCallback onPlayAgain;
 
   @override
   Widget build(BuildContext context) {
-    final isWin = state.phase == RunPhase.won;
-    final accent = isWin ? AppColors.gold : AppColors.crimson;
+    final (title, subtitle, accent, icon) = switch (state.phase) {
+      GamePhase.won => (
+          'MILIJONIERIUS! 🏆',
+          'Pasiekei 1 000 000 € tikslą ir suvaldei Kripto Bangą!',
+          AppColors.gold,
+          Icons.emoji_events_rounded,
+        ),
+      GamePhase.liquidated => (
+          'LIKVIDACIJA 💀',
+          'Svertinė pozicija pasiekė -100% nuostolį – balansas sudegė iki 0 €.',
+          AppColors.loss,
+          Icons.dangerous_rounded,
+        ),
+      GamePhase.timeUp || GamePhase.playing => (
+          'LAIKAS BAIGĖSI ⏱️',
+          state.newRecordAchieved
+              ? '3 minutės baigėsi – pasiekei NAUJĄ REKORDĄ!'
+              : '3 minučių prekybos sesija baigta. Pabandyk pagerinti rekordą!',
+          AppColors.cyan,
+          Icons.timer_off_rounded,
+        ),
+    };
 
     return Positioned.fill(
       child: Container(
-        color: const Color(0xE6050811),
+        color: const Color(0xE604060D),
         child: Center(
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(20),
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 480),
+              constraints: const BoxConstraints(maxWidth: 460),
               child: Container(
                 padding: const EdgeInsets.all(24),
                 decoration: BoxDecoration(
@@ -37,36 +57,28 @@ class EndGameOverlay extends StatelessWidget {
                   boxShadow: [
                     BoxShadow(
                       color: accent.withValues(alpha: 0.35),
-                      blurRadius: 32,
+                      blurRadius: 30,
                     ),
                   ],
                 ),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    SizedBox(
-                      width: 84,
-                      height: 84,
-                      child: CustomPaint(
-                        painter: _BlackSwanEmblemPainter(accentColor: accent),
-                      ),
-                    ),
-                    const SizedBox(height: 14),
+                    Icon(icon, color: accent, size: 52),
+                    const SizedBox(height: 12),
                     Text(
-                      isWin ? 'TU ĮVEIKEI JUODĄJĄ GULBĘ!' : 'BANKROTAS',
+                      title,
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         color: accent,
-                        fontSize: 22,
+                        fontSize: 24,
                         fontWeight: FontWeight.w900,
                         letterSpacing: 0.8,
                       ),
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      isWin
-                          ? 'Įveikei visus 9 raundus ir suvaldei finansinę audrą. Tavo strategija nugalėjo rinką!'
-                          : 'Raunde ${state.roundNumber} / ${state.totalRounds} pritrūko ėjimų pelno tikslui pasiekti (${Formatters.eur(state.roundProfit)} / ${Formatters.eur(state.targetProfit)}).',
+                      subtitle,
                       textAlign: TextAlign.center,
                       style: const TextStyle(
                         color: AppColors.textSecondary,
@@ -84,56 +96,71 @@ class EndGameOverlay extends StatelessWidget {
                       ),
                       child: Column(
                         children: [
-                          _StatRow(
-                            label: 'Pasiektas raundas',
-                            value: '${state.roundNumber} / ${state.totalRounds}',
+                          _RowMetric(
+                            label: 'Galutinis balansas',
+                            value: Formatters.eur(state.balance),
+                            valueColor: state.balance > 0
+                                ? AppColors.profit
+                                : AppColors.loss,
                           ),
-                          const SizedBox(height: 6),
-                          _StatRow(
-                            label: 'Bendras žaidimo pelnas',
-                            value: Formatters.eur(state.totalRunProfit),
-                            valueColor: AppColors.emerald,
-                          ),
-                          const SizedBox(height: 6),
-                          _StatRow(
-                            label: 'Sužaista ėjimų (Hands)',
-                            value: '${state.handsPlayedTotal}',
-                          ),
-                          const SizedBox(height: 6),
-                          _StatRow(
-                            label: 'Surinkti artefaktai (Relics)',
-                            value: '${state.relics.length} / 4',
+                          const SizedBox(height: 8),
+                          _RowMetric(
+                            label: 'Geriausias rekordas',
+                            value: Formatters.eur(state.bestBalance),
                             valueColor: AppColors.gold,
                           ),
-                          const SizedBox(height: 6),
-                          _StatRow(
-                            label: 'Margin Call skaičius',
-                            value: '${state.marginCallsTotal}',
-                            valueColor: state.marginCallsTotal > 0
-                                ? AppColors.crimson
-                                : AppColors.textPrimary,
+                          const SizedBox(height: 8),
+                          _RowMetric(
+                            label: 'Atlikta sandorių',
+                            value: '${state.tradesCount}',
                           ),
                         ],
                       ),
                     ),
+                    if (state.newRecordAchieved) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppColors.gold.withValues(alpha: 0.18),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: AppColors.gold),
+                        ),
+                        child: const Text(
+                          '★ NAUJAS ASMENINIS REKORDAS! ★',
+                          style: TextStyle(
+                            color: AppColors.gold,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 20),
                     SizedBox(
                       width: double.infinity,
-                      height: 48,
+                      height: 52,
                       child: FilledButton.icon(
-                        onPressed: onRestart,
+                        onPressed: onPlayAgain,
                         style: FilledButton.styleFrom(
                           backgroundColor: accent,
-                          foregroundColor: isWin
-                              ? const Color(0xFF1A1202)
-                              : Colors.white,
+                          foregroundColor: accent == AppColors.loss
+                              ? Colors.white
+                              : const Color(0xFF04101A),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
                         ),
                         icon: const Icon(Icons.replay_rounded),
                         label: const Text(
-                          'Žaisti iš naujo',
+                          'ŽAISTI IŠ NAUJO',
                           style: TextStyle(
-                            fontSize: 15,
+                            fontSize: 16,
                             fontWeight: FontWeight.w900,
+                            letterSpacing: 0.6,
                           ),
                         ),
                       ),
@@ -149,8 +176,8 @@ class EndGameOverlay extends StatelessWidget {
   }
 }
 
-class _StatRow extends StatelessWidget {
-  const _StatRow({
+class _RowMetric extends StatelessWidget {
+  const _RowMetric({
     required this.label,
     required this.value,
     this.valueColor = AppColors.textPrimary,
@@ -174,65 +201,11 @@ class _StatRow extends StatelessWidget {
           value,
           style: TextStyle(
             color: valueColor,
-            fontSize: 13.5,
-            fontWeight: FontWeight.w800,
+            fontSize: 15,
+            fontWeight: FontWeight.w900,
           ),
         ),
       ],
     );
   }
-}
-
-/// Procedurally drawn minimalist geometric Black Swan emblem.
-class _BlackSwanEmblemPainter extends CustomPainter {
-  const _BlackSwanEmblemPainter({required this.accentColor});
-
-  final Color accentColor;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final cx = size.width / 2;
-    final cy = size.height / 2;
-
-    canvas.drawCircle(
-      Offset(cx, cy),
-      size.width * 0.44,
-      Paint()
-        ..color = accentColor.withValues(alpha: 0.16)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 12),
-    );
-    canvas.drawCircle(
-      Offset(cx, cy),
-      size.width * 0.44,
-      Paint()
-        ..color = accentColor
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.0,
-    );
-
-    // Geometric origami swan silhouette
-    final swan = Path()
-      ..moveTo(size.width * 0.24, size.height * 0.64)
-      ..lineTo(size.width * 0.48, size.height * 0.46)
-      ..lineTo(size.width * 0.56, size.height * 0.24)
-      ..lineTo(size.width * 0.68, size.height * 0.28)
-      ..lineTo(size.width * 0.58, size.height * 0.36)
-      ..lineTo(size.width * 0.76, size.height * 0.64)
-      ..lineTo(size.width * 0.52, size.height * 0.72)
-      ..close();
-
-    canvas.drawPath(swan, Paint()..color = const Color(0xFF0A0E1A));
-    canvas.drawPath(
-      swan,
-      Paint()
-        ..color = accentColor
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.2
-        ..strokeJoin = StrokeJoin.round,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _BlackSwanEmblemPainter oldDelegate) =>
-      oldDelegate.accentColor != accentColor;
 }

@@ -1,44 +1,46 @@
 import 'package:material_ui/material_ui.dart';
 
-import 'engine/run_controller.dart';
+import 'engine/record_storage.dart';
+import 'engine/trading_engine.dart';
 import 'ui/app_theme.dart';
 import 'ui/game_screen.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const BlackSwanApp());
+  runApp(const CryptoWaveApp());
 }
 
-/// Root widget for the "JUODOJI GULBĖ" (Black Swan) financial roguelite card game.
-class BlackSwanApp extends StatefulWidget {
-  const BlackSwanApp({super.key});
+/// Root widget for the "KRIPTO BANGA" (Crypto Wave) live-chart arcade trading game.
+class CryptoWaveApp extends StatefulWidget {
+  const CryptoWaveApp({super.key});
 
   @override
-  State<BlackSwanApp> createState() => _BlackSwanAppState();
+  State<CryptoWaveApp> createState() => _CryptoWaveAppState();
 }
 
-class _BlackSwanAppState extends State<BlackSwanApp> {
-  late final RunController _controller;
+class _CryptoWaveAppState extends State<CryptoWaveApp> {
+  late final TradingEngine _engine;
 
   @override
   void initState() {
     super.initState();
-    _controller = RunController();
+    _engine = TradingEngine(recordStorage: const RecordStorage());
+    _engine.loadRecord();
   }
 
   @override
   void dispose() {
-    _controller.dispose();
+    _engine.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'JUODOJI GULBĖ (Black Swan)',
+      title: 'KRIPTO BANGA (Crypto Wave)',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.darkTheme,
-      home: GameScreen(controller: _controller),
+      home: GameScreen(engine: _engine),
     );
   }
 }
