@@ -32,16 +32,68 @@ class _GameScreenState extends State<GameScreen>
   late final Ticker _ticker;
   Duration _lastElapsed = Duration.zero;
 
-  double? _flashClosedPnl;
-  Timer? _flashTimer;
+  int _lastSeenTradesCount = 0;
+  int _floatingToastId = 0;
+  String? _floatingToastText;
+  Color? _floatingToastColor;
+  Timer? _toastTimer;
 
   @override
   void initState() {
     super.initState();
+    _lastSeenTradesCount = widget.engine.state.tradesCount;
+    widget.engine.addListener(_handleEngineUpdate);
     _ticker = createTicker(_onTick);
     if (widget.autoStartTicker) {
       _ticker.start();
     }
+  }
+
+  void _handleEngineUpdate() {
+    final state = widget.engine.state;
+    if (state.tradesCount > _lastSeenTradesCount) {
+      _lastSeenTradesCount = state.tradesCount;
+      final pnl = state.lastClosedPnl;
+      if (pnl != null && mounted) {
+        if (state.lastClosedWasLiquidated) {
+          _triggerFloatingToast(
+            'LIKVIDUOTA ${Formatters.eur(pnl)} 💀',
+            AppColors.loss,
+          );
+        } else if (pnl > 0) {
+          final fireSuffix = state.winStreak >= 2
+              ? ' 🔥 x${state.winStreak}'
+              : '';
+          _triggerFloatingToast(
+            '${Formatters.eur(pnl, showSign: true)}$fireSuffix',
+            AppColors.profit,
+          );
+        } else {
+          _triggerFloatingToast(
+            Formatters.eur(pnl, showSign: true),
+            AppColors.loss,
+          );
+        }
+      }
+    } else if (state.tradesCount < _lastSeenTradesCount) {
+      _lastSeenTradesCount = state.tradesCount;
+    }
+  }
+
+  void _triggerFloatingToast(String text, Color color) {
+    _toastTimer?.cancel();
+    setState(() {
+      _floatingToastId += 1;
+      _floatingToastText = text;
+      _floatingToastColor = color;
+    });
+    _toastTimer = Timer(const Duration(milliseconds: 1200), () {
+      if (!mounted) return;
+      setState(() {
+        _floatingToastText = null;
+        _floatingToastColor = null;
+      });
+    });
   }
 
   void _onTick(Duration elapsed) {
@@ -58,26 +110,20 @@ class _GameScreenState extends State<GameScreen>
 
   @override
   void dispose() {
-    _flashTimer?.cancel();
+    _toastTimer?.cancel();
+    widget.engine.removeListener(_handleEngineUpdate);
     _ticker.dispose();
     super.dispose();
   }
 
-  void _handleClosePosition() {
-    final realized = widget.engine.closePosition();
-    if (realized == null) return;
-    _flashTimer?.cancel();
-    setState(() => _flashClosedPnl = realized);
-    _flashTimer = Timer(const Duration(milliseconds: 1400), () {
-      if (!mounted) return;
-      setState(() => _flashClosedPnl = null);
-    });
-  }
-
   void _handleReset() {
-    _flashTimer?.cancel();
+    _toastTimer?.cancel();
     _lastElapsed = Duration.zero;
-    setState(() => _flashClosedPnl = null);
+    _lastSeenTradesCount = 0;
+    setState(() {
+      _floatingToastText = null;
+      _floatingToastColor = null;
+    });
     widget.engine.resetSession();
   }
 
@@ -100,10 +146,11 @@ class _GameScreenState extends State<GameScreen>
               children: [
                 Column(
                   children: [
-                    // TOP HUD BAR
+                    // TOP HUD BAR (Balance, Streak, Speed 0.5x/1x/2x, Timer, Progress)
                     _TopArcadeHud(
                       state: state,
                       isLowTime: isLowTime,
+                      onSelectSpeed: engine.selectSpeed,
                       onReset: _handleReset,
                     ),
 
@@ -111,7 +158,7 @@ class _GameScreenState extends State<GameScreen>
                     if (state.activeEvent != null)
                       _MarketEventFlashBar(event: state.activeEvent!),
 
-                    // CENTER LIVE NEON CHART
+                    // CENTER LIVE NEON CHART + EMA(20) + RECENT TRADES + FLOATING TOAST
                     Expanded(
                       child: Container(
                         margin: const EdgeInsets.fromLTRB(10, 8, 10, 8),
@@ -134,127 +181,93 @@ class _GameScreenState extends State<GameScreen>
                                 child: CustomPaint(
                                   painter: LiveChartPainter(
                                     prices: state.priceHistory,
+                                    emaPrices: state.emaHistory,
                                     currentPrice: state.currentPrice,
                                     openPosition: state.openPosition,
                                   ),
                                 ),
                               ),
 
-                              // Top-left Live PnL Badge when position is open
-                              if (state.hasOpenPosition)
-                                Positioned(
-                                  left: 12,
-                                  top: 10,
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 12,
-                                      vertical: 7,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: const Color(0xE6050811),
-                                      borderRadius: BorderRadius.circular(12),
-                                      border: Border.all(
-                                        color: pnlColor,
-                                        width: 1.6,
+                              // Top-left Live PnL Badge or Price + EMA legend
+                              Positioned(
+                                left: 10,
+                                top: 8,
+                                child: state.hasOpenPosition
+                                    ? _LivePnlOverlayBadge(
+                                        position: state.openPosition!,
+                                        pnl: pnl,
+                                        roi: roi,
+                                        pnlColor: pnlColor,
+                                      )
+                                    : _PriceAndEmaBadge(
+                                        price: state.currentPrice,
                                       ),
-                                      boxShadow: [
-                                        BoxShadow(
-                                          color:
-                                              pnlColor.withValues(alpha: 0.35),
-                                          blurRadius: 14,
-                                        ),
-                                      ],
-                                    ),
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Text(
-                                          '${state.openPosition!.side.displayNameLt}  •  ${state.openPosition!.leverage}x',
-                                          style: const TextStyle(
-                                            color: AppColors.textSecondary,
-                                            fontSize: 10.5,
-                                            fontWeight: FontWeight.w800,
-                                          ),
-                                        ),
-                                        Text(
-                                          '${Formatters.eur(pnl, showSign: true)} (${Formatters.signedPercent(roi)})',
-                                          style: TextStyle(
-                                            color: pnlColor,
-                                            fontSize: 18,
-                                            fontWeight: FontWeight.w900,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                )
-                              else
+                              ),
+
+                              // Top-right mini recentTrades strip (last 4 closed trades)
+                              if (state.recentTrades.isNotEmpty)
                                 Positioned(
-                                  left: 12,
-                                  top: 10,
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                      vertical: 5,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: const Color(0xCC050811),
-                                      borderRadius: BorderRadius.circular(9),
-                                      border:
-                                          Border.all(color: AppColors.border),
-                                    ),
-                                    child: Text(
-                                      'BTC / USD  •  ${Formatters.usdPrice(state.currentPrice)}',
-                                      style: const TextStyle(
-                                        color: AppColors.cyan,
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w800,
-                                      ),
-                                    ),
+                                  right: 84,
+                                  top: 8,
+                                  child: _RecentTradesStrip(
+                                    trades: state.recentTrades,
                                   ),
                                 ),
 
-                              // Realized PnL Flash overlay on trade close
-                              if (_flashClosedPnl != null)
+                              // Rising & fading floating feedback toast on trade close / liquidation
+                              if (_floatingToastText != null)
                                 Center(
                                   child: IgnorePointer(
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 20,
-                                        vertical: 10,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xEB050811),
-                                        borderRadius: BorderRadius.circular(16),
-                                        border: Border.all(
-                                          color: _flashClosedPnl! >= 0
-                                              ? AppColors.profit
-                                              : AppColors.loss,
-                                          width: 2.0,
-                                        ),
-                                        boxShadow: [
-                                          BoxShadow(
-                                            color: (_flashClosedPnl! >= 0
-                                                    ? AppColors.profit
-                                                    : AppColors.loss)
-                                                .withValues(alpha: 0.45),
-                                            blurRadius: 20,
+                                    child: TweenAnimationBuilder<double>(
+                                      key: ValueKey<int>(_floatingToastId),
+                                      tween:
+                                          Tween<double>(begin: 0.0, end: 1.0),
+                                      duration:
+                                          const Duration(milliseconds: 1150),
+                                      curve: Curves.easeOutCubic,
+                                      builder: (context, t, child) {
+                                        final opacity = t < 0.7
+                                            ? 1.0
+                                            : ((1.0 - t) / 0.3).clamp(0.0, 1.0);
+                                        return Transform.translate(
+                                          offset: Offset(0, -34.0 * t),
+                                          child: Opacity(
+                                            opacity: opacity,
+                                            child: child,
                                           ),
-                                        ],
-                                      ),
-                                      child: Text(
-                                        Formatters.eur(
-                                          _flashClosedPnl!,
-                                          showSign: true,
+                                        );
+                                      },
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 18,
+                                          vertical: 9,
                                         ),
-                                        style: TextStyle(
-                                          color: _flashClosedPnl! >= 0
-                                              ? AppColors.profit
-                                              : AppColors.loss,
-                                          fontSize: 28,
-                                          fontWeight: FontWeight.w900,
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xEB050811),
+                                          borderRadius:
+                                              BorderRadius.circular(14),
+                                          border: Border.all(
+                                            color: _floatingToastColor ??
+                                                AppColors.profit,
+                                            width: 2.0,
+                                          ),
+                                          boxShadow: [
+                                            BoxShadow(
+                                              color: (_floatingToastColor ??
+                                                      AppColors.profit)
+                                                  .withValues(alpha: 0.45),
+                                              blurRadius: 18,
+                                            ),
+                                          ],
+                                        ),
+                                        child: Text(
+                                          _floatingToastText!,
+                                          style: TextStyle(
+                                            color: _floatingToastColor ??
+                                                AppColors.profit,
+                                            fontSize: 22,
+                                            fontWeight: FontWeight.w900,
+                                          ),
                                         ),
                                       ),
                                     ),
@@ -266,14 +279,15 @@ class _GameScreenState extends State<GameScreen>
                       ),
                     ),
 
-                    // BOTTOM ARCADE CONTROLS (Leverage + LONG/SHORT or CLOSE)
+                    // BOTTOM ARCADE CONTROLS (Leverage + Bet Size + LONG/SHORT or CLOSE)
                     _BottomTradeControls(
                       state: state,
                       onSelectLeverage: engine.selectLeverage,
+                      onSelectBetPercent: engine.selectBetPercent,
                       onOpenLong: () => engine.openPosition(PositionSide.long),
                       onOpenShort: () =>
                           engine.openPosition(PositionSide.short),
-                      onClosePosition: _handleClosePosition,
+                      onClosePosition: engine.closePosition,
                     ),
                   ],
                 ),
@@ -296,11 +310,13 @@ class _TopArcadeHud extends StatelessWidget {
   const _TopArcadeHud({
     required this.state,
     required this.isLowTime,
+    required this.onSelectSpeed,
     required this.onReset,
   });
 
   final GameState state;
   final bool isLowTime;
+  final ValueChanged<double> onSelectSpeed;
   final VoidCallback onReset;
 
   @override
@@ -311,7 +327,7 @@ class _TopArcadeHud extends StatelessWidget {
         : AppColors.loss;
 
     return Container(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 9),
       decoration: const BoxDecoration(
         color: AppColors.surface,
         border: Border(bottom: BorderSide(color: AppColors.border)),
@@ -321,7 +337,7 @@ class _TopArcadeHud extends StatelessWidget {
         children: [
           Row(
             children: [
-              // Balance + Record
+              // Balance + Streak Fire Pill + Record
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -332,18 +348,18 @@ class _TopArcadeHud extends StatelessWidget {
                           'KRIPTO BANGA',
                           style: TextStyle(
                             color: AppColors.cyan,
-                            fontSize: 10.5,
+                            fontSize: 10,
                             fontWeight: FontWeight.w900,
-                            letterSpacing: 0.9,
+                            letterSpacing: 0.8,
                           ),
                         ),
-                        const SizedBox(width: 8),
+                        const SizedBox(width: 6),
                         Flexible(
                           child: Text(
                             'Rekordas: ${Formatters.eur(state.bestBalance)}',
                             style: const TextStyle(
                               color: AppColors.gold,
-                              fontSize: 11,
+                              fontSize: 10.5,
                               fontWeight: FontWeight.w800,
                             ),
                             overflow: TextOverflow.ellipsis,
@@ -352,33 +368,72 @@ class _TopArcadeHud extends StatelessWidget {
                       ],
                     ),
                     const SizedBox(height: 2),
-                    FittedBox(
-                      fit: BoxFit.scaleDown,
-                      alignment: Alignment.centerLeft,
-                      child: Text(
-                        Formatters.eur(state.liveEquity),
-                        style: TextStyle(
-                          color: state.hasOpenPosition
-                              ? equityColor
-                              : AppColors.textPrimary,
-                          fontSize: 26,
-                          fontWeight: FontWeight.w900,
-                          height: 1.05,
+                    Row(
+                      children: [
+                        Flexible(
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              Formatters.eur(state.liveEquity),
+                              style: TextStyle(
+                                color: state.hasOpenPosition
+                                    ? equityColor
+                                    : AppColors.textPrimary,
+                                fontSize: 24,
+                                fontWeight: FontWeight.w900,
+                                height: 1.05,
+                              ),
+                            ),
+                          ),
                         ),
-                      ),
+                        if (state.winStreak >= 2) ...[
+                          const SizedBox(width: 8),
+                          Tooltip(
+                            message:
+                                'Pergalių serija: +${(state.currentStreakBonusRate * 100).round()}% pelno bonusas!',
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppColors.gold.withValues(alpha: 0.20),
+                                borderRadius: BorderRadius.circular(9),
+                                border: Border.all(color: AppColors.gold),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color:
+                                        AppColors.gold.withValues(alpha: 0.35),
+                                    blurRadius: 10,
+                                  ),
+                                ],
+                              ),
+                              child: Text(
+                                '🔥 x${state.winStreak}',
+                                style: const TextStyle(
+                                  color: AppColors.gold,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ],
                 ),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 6),
 
               // Countdown Timer
               Container(
                 padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
                 decoration: BoxDecoration(
                   color: timerColor.withValues(alpha: isLowTime ? 0.22 : 0.12),
-                  borderRadius: BorderRadius.circular(11),
+                  borderRadius: BorderRadius.circular(10),
                   border: Border.all(
                     color: timerColor,
                     width: isLowTime ? 1.8 : 1.1,
@@ -387,13 +442,13 @@ class _TopArcadeHud extends StatelessWidget {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.timer_rounded, size: 16, color: timerColor),
-                    const SizedBox(width: 5),
+                    Icon(Icons.timer_rounded, size: 15, color: timerColor),
+                    const SizedBox(width: 4),
                     Text(
                       Formatters.timer(state.remainingSeconds),
                       style: TextStyle(
                         color: timerColor,
-                        fontSize: 16,
+                        fontSize: 14.5,
                         fontWeight: FontWeight.w900,
                         fontFeatures: const [FontFeature.tabularFigures()],
                       ),
@@ -401,57 +456,262 @@ class _TopArcadeHud extends StatelessWidget {
                   ],
                 ),
               ),
-              const SizedBox(width: 4),
-
-              // Reset button
               IconButton(
                 tooltip: 'Iš naujo',
                 onPressed: onReset,
+                visualDensity: VisualDensity.compact,
                 icon: const Icon(
                   Icons.refresh_rounded,
                   color: AppColors.textSecondary,
+                  size: 20,
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
 
-          // Progress bar to 1,000,000 €
+          // Compact Speed Selector [ 0.5x | 1x | 2x ] + Millionaire progress
           Row(
             children: [
-              const Expanded(
-                child: Text(
-                  'Tikslas: 1 000 000 €',
-                  style: TextStyle(
-                    color: AppColors.textSecondary,
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w700,
-                  ),
-                  overflow: TextOverflow.ellipsis,
-                ),
+              _SpeedSegmentedControl(
+                selectedSpeed: state.speedMultiplier,
+                onSelect: onSelectSpeed,
               ),
-              Text(
-                '${(state.millionaireProgress * 100.0).toStringAsFixed(2)}%',
-                style: const TextStyle(
-                  color: AppColors.gold,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w800,
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            'Tikslas: 1 000 000 €',
+                            style: TextStyle(
+                              color: AppColors.textSecondary,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        Text(
+                          '${(state.millionaireProgress * 100.0).toStringAsFixed(2)}%',
+                          style: const TextStyle(
+                            color: AppColors.gold,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 3),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(5),
+                      child: LinearProgressIndicator(
+                        value: state.millionaireProgress,
+                        minHeight: 6,
+                        backgroundColor: AppColors.surfaceElevated,
+                        valueColor:
+                            const AlwaysStoppedAnimation<Color>(AppColors.gold),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 4),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(5),
-            child: LinearProgressIndicator(
-              value: state.millionaireProgress,
-              minHeight: 7,
-              backgroundColor: AppColors.surfaceElevated,
-              valueColor: const AlwaysStoppedAnimation<Color>(AppColors.gold),
+        ],
+      ),
+    );
+  }
+}
+
+class _SpeedSegmentedControl extends StatelessWidget {
+  const _SpeedSegmentedControl({
+    required this.selectedSpeed,
+    required this.onSelect,
+  });
+
+  final double selectedSpeed;
+  final ValueChanged<double> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceElevated,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final speed in TradingEngine.allowedSpeeds)
+            InkWell(
+              onTap: () => onSelect(speed),
+              borderRadius: BorderRadius.circular(7),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                decoration: BoxDecoration(
+                  color: selectedSpeed == speed
+                      ? AppColors.cyan.withValues(alpha: 0.24)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(7),
+                ),
+                child: Text(
+                  speed == 0.5 ? '0.5x' : '${speed.toInt()}x',
+                  style: TextStyle(
+                    color: selectedSpeed == speed
+                        ? AppColors.cyan
+                        : AppColors.textSecondary,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LivePnlOverlayBadge extends StatelessWidget {
+  const _LivePnlOverlayBadge({
+    required this.position,
+    required this.pnl,
+    required this.roi,
+    required this.pnlColor,
+  });
+
+  final TradePosition position;
+  final double pnl;
+  final double roi;
+  final Color pnlColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+      decoration: BoxDecoration(
+        color: const Color(0xE6050811),
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: pnlColor, width: 1.5),
+        boxShadow: [
+          BoxShadow(
+            color: pnlColor.withValues(alpha: 0.30),
+            blurRadius: 12,
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            '${position.side.displayNameLt} • ${position.leverage}x • ${(position.betPercent * 100).round()}%',
+            style: const TextStyle(
+              color: AppColors.textSecondary,
+              fontSize: 10,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          Text(
+            '${Formatters.eur(pnl, showSign: true)} (${Formatters.signedPercent(roi)})',
+            style: TextStyle(
+              color: pnlColor,
+              fontSize: 16,
+              fontWeight: FontWeight.w900,
             ),
           ),
         ],
       ),
+    );
+  }
+}
+
+class _PriceAndEmaBadge extends StatelessWidget {
+  const _PriceAndEmaBadge({required this.price});
+
+  final double price;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      decoration: BoxDecoration(
+        color: const Color(0xCC050811),
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            'BTC/USD ${Formatters.usdPrice(price)}',
+            style: const TextStyle(
+              color: AppColors.cyan,
+              fontSize: 11.5,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Container(
+            width: 8,
+            height: 2.5,
+            color: AppColors.gold.withValues(alpha: 0.8),
+          ),
+          const SizedBox(width: 3),
+          const Text(
+            'EMA',
+            style: TextStyle(
+              color: AppColors.gold,
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RecentTradesStrip extends StatelessWidget {
+  const _RecentTradesStrip({required this.trades});
+
+  final List<RecentTrade> trades;
+
+  @override
+  Widget build(BuildContext context) {
+    return Wrap(
+      spacing: 4,
+      children: [
+        for (final trade in trades)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+            decoration: BoxDecoration(
+              color: (trade.isProfit ? AppColors.profit : AppColors.loss)
+                  .withValues(alpha: 0.18),
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(
+                color: (trade.isProfit ? AppColors.profit : AppColors.loss)
+                    .withValues(alpha: 0.65),
+              ),
+            ),
+            child: Text(
+              trade.wasLiquidated
+                  ? 'LIQ'
+                  : Formatters.signedPercent(trade.roiPercent),
+              style: TextStyle(
+                color: trade.isProfit ? AppColors.profit : AppColors.loss,
+                fontSize: 10,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+          ),
+      ],
     );
   }
 }
@@ -466,15 +726,15 @@ class _MarketEventFlashBar extends StatelessWidget {
     final accent = Color(event.accentColorHex);
     return Container(
       width: double.infinity,
-      margin: const EdgeInsets.fromLTRB(10, 8, 10, 0),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      margin: const EdgeInsets.fromLTRB(10, 6, 10, 0),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
       decoration: BoxDecoration(
         color: accent.withValues(alpha: 0.18),
         borderRadius: BorderRadius.circular(11),
         border: Border.all(color: accent, width: 1.5),
         boxShadow: [
           BoxShadow(
-            color: accent.withValues(alpha: 0.3),
+            color: accent.withValues(alpha: 0.30),
             blurRadius: 12,
           ),
         ],
@@ -488,9 +748,9 @@ class _MarketEventFlashBar extends StatelessWidget {
               textAlign: TextAlign.center,
               style: TextStyle(
                 color: accent,
-                fontSize: 14,
+                fontSize: 13.5,
                 fontWeight: FontWeight.w900,
-                letterSpacing: 0.5,
+                letterSpacing: 0.4,
               ),
               overflow: TextOverflow.ellipsis,
             ),
@@ -500,7 +760,7 @@ class _MarketEventFlashBar extends StatelessWidget {
             '${event.remainingSeconds.ceil()}s',
             style: TextStyle(
               color: accent.withValues(alpha: 0.85),
-              fontSize: 12,
+              fontSize: 11.5,
               fontWeight: FontWeight.w800,
             ),
           ),
@@ -514,6 +774,7 @@ class _BottomTradeControls extends StatelessWidget {
   const _BottomTradeControls({
     required this.state,
     required this.onSelectLeverage,
+    required this.onSelectBetPercent,
     required this.onOpenLong,
     required this.onOpenShort,
     required this.onClosePosition,
@@ -521,6 +782,7 @@ class _BottomTradeControls extends StatelessWidget {
 
   final GameState state;
   final ValueChanged<int> onSelectLeverage;
+  final ValueChanged<double> onSelectBetPercent;
   final VoidCallback onOpenLong;
   final VoidCallback onOpenShort;
   final VoidCallback onClosePosition;
@@ -530,9 +792,10 @@ class _BottomTradeControls extends StatelessWidget {
     final hasPos = state.hasOpenPosition;
     final pnl = state.unrealizedPnl;
     final closeColor = pnl >= 0 ? AppColors.profit : AppColors.loss;
+    final controlsEnabled = !hasPos && !state.isGameOver;
 
     return Container(
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
       decoration: const BoxDecoration(
         color: AppColors.surface,
         border: Border(top: BorderSide(color: AppColors.border)),
@@ -543,42 +806,75 @@ class _BottomTradeControls extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              // Leverage selector row: [1x] [5x] [20x] [50x]
+              // Row 1: Leverage selector [ 1x ] [ 5x ] [ 20x ] [ 50x ]
               Row(
                 children: [
-                  const Text(
-                    'SVERTAS:',
-                    style: TextStyle(
-                      color: AppColors.textSecondary,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w800,
+                  const SizedBox(
+                    width: 58,
+                    child: Text(
+                      'SVERTAS:',
+                      style: TextStyle(
+                        color: AppColors.textSecondary,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  for (final lev in TradingEngine.allowedLeverages) ...[
+                  for (final lev in TradingEngine.allowedLeverages)
                     Expanded(
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 3),
-                        child: _LeverageButton(
-                          leverage: lev,
+                        padding: const EdgeInsets.symmetric(horizontal: 2.5),
+                        child: _SelectChipButton(
+                          label: '${lev}x',
                           selected: state.selectedLeverage == lev,
-                          enabled: !hasPos && !state.isGameOver,
+                          enabled: controlsEnabled,
+                          accent: lev >= 20 ? AppColors.gold : AppColors.cyan,
                           onTap: () => onSelectLeverage(lev),
                         ),
                       ),
                     ),
-                  ],
+                ],
+              ),
+              const SizedBox(height: 6),
+
+              // Row 2: Bet Size selector Dydis: [ 25% ] [ 50% ] [ 100% ]
+              Row(
+                children: [
+                  const SizedBox(
+                    width: 58,
+                    child: Text(
+                      'DYDIS:',
+                      style: TextStyle(
+                        color: AppColors.textSecondary,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  for (final pct in TradingEngine.allowedBetPercents)
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 2.5),
+                        child: _SelectChipButton(
+                          label: '${(pct * 100).round()}%',
+                          selected: state.betPercent == pct,
+                          enabled: controlsEnabled,
+                          accent: pct >= 1.0 ? AppColors.loss : AppColors.profit,
+                          onTap: () => onSelectBetPercent(pct),
+                        ),
+                      ),
+                    ),
                 ],
               ),
               const SizedBox(height: 10),
 
-              // Big Thumb-Friendly Action Buttons
+              // Row 3: Big Thumb-Friendly Action Buttons
               if (!hasPos)
                 Row(
                   children: [
                     Expanded(
                       child: SizedBox(
-                        height: 58,
+                        height: 54,
                         child: FilledButton(
                           onPressed: state.isGameOver ? null : onOpenLong,
                           style: FilledButton.styleFrom(
@@ -605,7 +901,7 @@ class _BottomTradeControls extends StatelessWidget {
                     const SizedBox(width: 10),
                     Expanded(
                       child: SizedBox(
-                        height: 58,
+                        height: 54,
                         child: FilledButton(
                           onPressed: state.isGameOver ? null : onOpenShort,
                           style: FilledButton.styleFrom(
@@ -634,7 +930,7 @@ class _BottomTradeControls extends StatelessWidget {
               else
                 SizedBox(
                   width: double.infinity,
-                  height: 58,
+                  height: 54,
                   child: FilledButton(
                     onPressed: state.isGameOver ? null : onClosePosition,
                     style: FilledButton.styleFrom(
@@ -667,35 +963,35 @@ class _BottomTradeControls extends StatelessWidget {
   }
 }
 
-class _LeverageButton extends StatelessWidget {
-  const _LeverageButton({
-    required this.leverage,
+class _SelectChipButton extends StatelessWidget {
+  const _SelectChipButton({
+    required this.label,
     required this.selected,
     required this.enabled,
+    required this.accent,
     required this.onTap,
   });
 
-  final int leverage;
+  final String label;
   final bool selected;
   final bool enabled;
+  final Color accent;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final accent = leverage >= 20 ? AppColors.gold : AppColors.cyan;
-
     return Opacity(
       opacity: enabled ? 1.0 : 0.45,
       child: InkWell(
         onTap: enabled ? onTap : null,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(9),
         child: Container(
-          height: 36,
+          height: 32,
           decoration: BoxDecoration(
             color: selected
                 ? accent.withValues(alpha: 0.22)
                 : AppColors.surfaceElevated,
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(9),
             border: Border.all(
               color: selected ? accent : AppColors.border,
               width: selected ? 1.8 : 1.0,
@@ -703,10 +999,10 @@ class _LeverageButton extends StatelessWidget {
           ),
           alignment: Alignment.center,
           child: Text(
-            '${leverage}x',
+            label,
             style: TextStyle(
               color: selected ? accent : AppColors.textPrimary,
-              fontSize: 13,
+              fontSize: 12.5,
               fontWeight: FontWeight.w900,
             ),
           ),

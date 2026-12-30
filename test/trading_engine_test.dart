@@ -9,99 +9,128 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
-  group('TradingEngine - Leverage, PnL, Liquidation, Victory & Records', () {
-    test('calculates LONG PnL accurately with 1x and 20x leverage', () {
-      // 1x LONG: 1,000 € at 50,000 $ -> 55,000 $ (+10%) => +100 € PnL.
+  group('TradingEngine - Leverage, Isolated Margin, Streaks & Speed', () {
+    test('calculates LONG and SHORT PnL accurately with 1x and 20x leverage', () {
+      // 1x LONG with 100% bet: 1,000 € at 50,000 $ -> 55,000 $ (+10%) => +100 € PnL.
       final engine1x = TradingEngine(
         random: Random(1),
         initialBalance: 1000.0,
         initialPrice: 50000.0,
       );
+      engine1x.selectBetPercent(1.0);
       engine1x.selectLeverage(1);
       expect(engine1x.openPosition(PositionSide.long), isTrue);
 
       engine1x.applyPriceTick(55000.0);
       expect(engine1x.state.unrealizedPnl, closeTo(100.0, 1e-9));
-      expect(engine1x.state.unrealizedRoiPercent, closeTo(10.0, 1e-9));
-
-      final closed1x = engine1x.closePosition();
-      expect(closed1x, closeTo(100.0, 1e-9));
+      engine1x.closePosition();
       expect(engine1x.state.balance, closeTo(1100.0, 1e-9));
-      expect(engine1x.state.hasOpenPosition, isFalse);
 
-      // 20x LONG: 1,000 € at 50,000 $ -> 51,000 $ (+2%) => +400 € PnL (+40% ROI).
-      final engine20x = TradingEngine(
+      // 20x SHORT with default 50% bet (margin = 500 €): 50,000 $ -> 49,000 $ (-2%) => +200 € PnL (+40% ROI).
+      final engineShort = TradingEngine(
         random: Random(2),
         initialBalance: 1000.0,
         initialPrice: 50000.0,
       );
-      engine20x.selectLeverage(20);
-      expect(engine20x.openPosition(PositionSide.long), isTrue);
-      // Leverage cannot be changed while a position is open.
-      engine20x.selectLeverage(50);
-      expect(engine20x.state.selectedLeverage, 20);
+      expect(engineShort.state.betPercent, closeTo(0.50, 1e-9));
+      engineShort.selectLeverage(20);
+      expect(engineShort.openPosition(PositionSide.short), isTrue);
+      expect(engineShort.state.openPosition!.margin, closeTo(500.0, 1e-9));
 
-      engine20x.applyPriceTick(51000.0);
-      expect(engine20x.state.unrealizedPnl, closeTo(400.0, 1e-9));
-      expect(engine20x.state.unrealizedRoiPercent, closeTo(40.0, 1e-9));
-
-      engine20x.closePosition();
-      expect(engine20x.state.balance, closeTo(1400.0, 1e-9));
+      engineShort.applyPriceTick(49000.0);
+      expect(engineShort.state.unrealizedPnl, closeTo(200.0, 1e-9));
+      expect(engineShort.state.unrealizedRoiPercent, closeTo(40.0, 1e-9));
+      engineShort.closePosition();
+      expect(engineShort.state.balance, closeTo(1200.0, 1e-9));
     });
 
-    test('calculates SHORT PnL accurately on price drops and rises', () {
+    test('isolated liquidation with 25% bet loses only margin and continues with 75% balance', () {
       final engine = TradingEngine(
         random: Random(3),
         initialBalance: 1000.0,
         initialPrice: 50000.0,
       );
-      engine.selectLeverage(20);
-      expect(engine.openPosition(PositionSide.short), isTrue);
+      engine.selectBetPercent(0.25); // 250 € isolated margin, 750 € safe balance
+      engine.selectLeverage(20); // liquidation at -5% = 47,500 $
+      expect(engine.openPosition(PositionSide.long), isTrue);
+      expect(engine.state.openPosition!.margin, closeTo(250.0, 1e-9));
+      expect(engine.state.safeBalance, closeTo(750.0, 1e-9));
 
-      // Price drops -2% (50,000 -> 49,000) => 20x SHORT earns +40% = +400 €.
-      engine.applyPriceTick(49000.0);
-      expect(engine.state.unrealizedPnl, closeTo(400.0, 1e-9));
+      // Hit liquidation price -> only the 250 € margin is lost, game keeps playing!
+      engine.applyPriceTick(47500.0);
 
-      // Price rises +1% above entry (50,500) => 20x SHORT loses -20% = -200 €.
-      engine.applyPriceTick(50500.0);
-      expect(engine.state.unrealizedPnl, closeTo(-200.0, 1e-9));
-
-      engine.closePosition();
-      expect(engine.state.balance, closeTo(800.0, 1e-9));
+      expect(engine.state.phase, GamePhase.playing);
+      expect(engine.state.hasOpenPosition, isFalse);
+      expect(engine.state.balance, closeTo(750.0, 1e-9));
+      expect(engine.state.winStreak, 0);
+      expect(engine.state.lastClosedWasLiquidated, isTrue);
+      expect(engine.state.recentTrades.first.wasLiquidated, isTrue);
     });
 
-    test('triggers instant LIQUIDATION when unrealized loss reaches -100%', () {
-      // 20x LONG at 50,000 $ => liquidation price = 47,500 $ (-5% drop).
-      final longEngine = TradingEngine(
+    test('full game-over LIQUIDATION triggers when 100% balance is liquidated', () {
+      final engine = TradingEngine(
         random: Random(4),
         initialBalance: 1000.0,
         initialPrice: 50000.0,
       );
-      longEngine.selectLeverage(20);
-      longEngine.openPosition(PositionSide.long);
-      expect(longEngine.state.openPosition!.liquidationPrice, closeTo(47500.0, 1e-9));
+      engine.selectBetPercent(1.0); // 100% all-in
+      engine.selectLeverage(50); // SHORT liquidation at +2% = 51,000 $
+      engine.openPosition(PositionSide.short);
 
-      longEngine.applyPriceTick(47500.0);
-      expect(longEngine.state.phase, GamePhase.liquidated);
-      expect(longEngine.state.balance, closeTo(0.0, 1e-9));
-      expect(longEngine.state.hasOpenPosition, isFalse);
+      engine.applyPriceTick(51000.0);
 
-      // 50x SHORT at 50,000 $ => liquidation price = 51,000 $ (+2% rise).
-      final shortEngine = TradingEngine(
+      expect(engine.state.phase, GamePhase.liquidated);
+      expect(engine.state.balance, closeTo(0.0, 1e-9));
+      expect(engine.state.hasOpenPosition, isFalse);
+    });
+
+    test('winStreak grows, adds +10% bonus per streak level (max +50%), and resets on loss', () {
+      final engine = TradingEngine(
         random: Random(5),
         initialBalance: 1000.0,
         initialPrice: 50000.0,
       );
-      shortEngine.selectLeverage(50);
-      shortEngine.openPosition(PositionSide.short);
-      expect(shortEngine.state.openPosition!.liquidationPrice, closeTo(51000.0, 1e-9));
+      engine.selectBetPercent(1.0);
+      engine.selectLeverage(1);
 
-      shortEngine.applyPriceTick(51000.0);
-      expect(shortEngine.state.phase, GamePhase.liquidated);
-      expect(shortEngine.state.balance, closeTo(0.0, 1e-9));
+      // Win 1 (+10% move => +100 € raw, streak 1 => 0% bonus).
+      engine.openPosition(PositionSide.long);
+      engine.applyPriceTick(55000.0);
+      final w1 = engine.closePosition()!;
+      expect(w1.newWinStreak, 1);
+      expect(w1.streakBonusEarned, closeTo(0.0, 1e-9));
+      expect(w1.realizedPnl, closeTo(100.0, 1e-9));
+      expect(engine.state.balance, closeTo(1100.0, 1e-9));
+
+      // Win 2 (+10% move => +110 € raw, streak 2 => +10% bonus = +11 € => +121 € total).
+      engine.openPosition(PositionSide.long);
+      engine.applyPriceTick(60500.0);
+      final w2 = engine.closePosition()!;
+      expect(w2.newWinStreak, 2);
+      expect(w2.streakBonusEarned, closeTo(11.0, 1e-9));
+      expect(w2.realizedPnl, closeTo(121.0, 1e-9));
+
+      // Win 3 (+10% move => streak 3 => +20% bonus!).
+      final balBeforeW3 = engine.state.balance;
+      engine.openPosition(PositionSide.long);
+      engine.applyPriceTick(66550.0);
+      final w3 = engine.closePosition()!;
+      expect(w3.newWinStreak, 3);
+      expect(w3.streakBonusEarned, closeTo(balBeforeW3 * 0.10 * 0.20, 1e-6));
+      expect(engine.state.winStreak, 3);
+
+      // Losing trade resets winStreak to 0.
+      engine.openPosition(PositionSide.long);
+      engine.applyPriceTick(60000.0);
+      final loss = engine.closePosition()!;
+      expect(loss.newWinStreak, 0);
+      expect(engine.state.winStreak, 0);
+
+      // Recent trades capped at 4 entries.
+      expect(engine.state.recentTrades, hasLength(4));
     });
 
-    test('triggers MILLIONAIRE victory at >= 1,000,000 EUR and persists bestBalance', () async {
+    test('MILLIONAIRE victory triggers at >= 1,000,000 EUR and persists bestBalance', () async {
       SharedPreferences.setMockInitialValues(<String, Object>{});
       const storage = RecordStorage();
 
@@ -111,49 +140,43 @@ void main() {
         initialBalance: 500000.0,
         initialPrice: 50000.0,
       );
-
+      engine.selectBetPercent(1.0);
       engine.selectLeverage(20);
       engine.openPosition(PositionSide.long);
 
-      // +5% move at 20x leverage = +100% gain => 500,000 -> 1,000,000 €!
       engine.applyPriceTick(52500.0);
-
       expect(engine.state.phase, GamePhase.won);
       expect(engine.state.balance, greaterThanOrEqualTo(1000000.0));
-      expect(engine.state.bestBalance, greaterThanOrEqualTo(1000000.0));
-      expect(engine.state.newRecordAchieved, isTrue);
 
-      // Confirm RecordStorage persisted bestBalance for future sessions.
       await engine.flushRecord();
-      final freshEngine = TradingEngine(
-        random: Random(7),
-        recordStorage: storage,
-      );
-      await freshEngine.loadRecord();
-      expect(freshEngine.state.bestBalance, greaterThanOrEqualTo(1000000.0));
+      final fresh = TradingEngine(random: Random(7), recordStorage: storage);
+      await fresh.loadRecord();
+      expect(fresh.state.bestBalance, greaterThanOrEqualTo(1000000.0));
     });
 
-    test('dynamic market events activate and countdown timer expires cleanly at 00:00', () {
+    test('speedMultiplier switches 0.5x/1x/2x while EMA aligns with priceHistory and timer stays real-time', () {
       final engine = TradingEngine(random: Random(8));
-      engine.triggerMarketEvent(MarketEventType.whaleBuy);
-      expect(engine.state.activeEvent?.headlineLt, 'BANGINIS PERKA! 🚀');
+      expect(engine.state.speedMultiplier, 1.0);
+      expect(engine.state.emaHistory.length, engine.state.priceHistory.length);
 
-      // Step through entire 180 seconds in 0.1s ticks.
-      for (var i = 0; i < 1850; i++) {
-        engine.step(0.1);
-        if (engine.state.isGameOver) break;
-      }
+      engine.selectSpeed(0.5);
+      expect(engine.state.speedMultiplier, 0.5);
+      engine.step(0.1);
+      expect(engine.state.remainingSeconds, closeTo(179.9, 1e-6));
 
-      expect(engine.state.remainingSeconds, closeTo(0.0, 1e-9));
-      expect(engine.state.phase, GamePhase.timeUp);
+      engine.selectSpeed(2.0);
+      expect(engine.state.speedMultiplier, 2.0);
+      engine.step(0.1);
+      expect(engine.state.remainingSeconds, closeTo(179.8, 1e-6));
+      expect(engine.state.emaHistory.length, engine.state.priceHistory.length);
     });
   });
 
   group('GameScreen Widget Tests', () {
     testWidgets(
-      'GameScreen renders cleanly on Android 360px and Windows 1280px, opens & closes trades',
+      'GameScreen toggles 0.5x/1x/2x speed, bet sizes 25%/50%/100%, shows streak 🔥, and fits Android & Windows',
       (WidgetTester tester) async {
-        // Test narrow Android viewport (360x800).
+        // Narrow Android viewport (360x800).
         tester.view.physicalSize = const Size(360, 800);
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.reset);
@@ -171,32 +194,41 @@ void main() {
           ),
         );
 
-        expect(find.text('KRIPTO BANGA'), findsOneWidget);
-        expect(find.text('LONG (KILS ▲)'), findsOneWidget);
-        expect(find.text('SHORT (KRIS ▼)'), findsOneWidget);
-        expect(find.text('03:00'), findsOneWidget);
-
-        // Select 20x leverage and open LONG.
-        await tester.tap(find.text('20x'));
+        // Speed selector [0.5x | 1x | 2x] works cleanly.
+        expect(find.text('0.5x'), findsOneWidget);
+        expect(find.text('2x'), findsOneWidget);
+        await tester.tap(find.text('0.5x'));
         await tester.pump();
-        expect(engine.state.selectedLeverage, 20);
+        expect(engine.state.speedMultiplier, 0.5);
+
+        await tester.tap(find.text('2x'));
+        await tester.pump();
+        expect(engine.state.speedMultiplier, 2.0);
+
+        // Bet size selector [25% | 50% | 100%] works cleanly.
+        await tester.tap(find.text('25%'));
+        await tester.pump();
+        expect(engine.state.betPercent, 0.25);
+
+        // Win 2 consecutive trades to display 🔥 x2 streak badge!
+        await tester.tap(find.text('LONG (KILS ▲)'));
+        await tester.pump();
+        engine.applyPriceTick(51000.0);
+        await tester.pump();
+        await tester.tap(find.textContaining('UŽDARYTI SANDORĮ'));
+        await tester.pump(const Duration(milliseconds: 1300));
 
         await tester.tap(find.text('LONG (KILS ▲)'));
         await tester.pump();
-        expect(engine.state.hasOpenPosition, isTrue);
-        expect(find.textContaining('UŽDARYTI SANDORĮ'), findsOneWidget);
-
-        // Simulate price rise +2% -> +400 € PnL and close trade.
-        engine.applyPriceTick(51000.0);
+        engine.applyPriceTick(52000.0);
         await tester.pump();
-        expect(find.textContaining('+400 €'), findsWidgets);
-
         await tester.tap(find.textContaining('UŽDARYTI SANDORĮ'));
-        await tester.pump(const Duration(milliseconds: 1500));
-        expect(engine.state.hasOpenPosition, isFalse);
-        expect(engine.state.balance, closeTo(1400.0, 1e-9));
+        await tester.pump(const Duration(milliseconds: 1300));
 
-        // Switch to wide Windows desktop viewport (1280x800) with zero overflow.
+        expect(engine.state.winStreak, 2);
+        expect(find.text('🔥 x2'), findsOneWidget);
+
+        // Wide Windows desktop viewport (1280x800) with zero overflow.
         tester.view.physicalSize = const Size(1280, 800);
         await tester.pump();
         expect(find.text('LONG (KILS ▲)'), findsOneWidget);

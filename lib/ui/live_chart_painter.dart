@@ -7,15 +7,17 @@ import 'app_theme.dart';
 import 'formatters.dart';
 
 /// High-FPS procedural CustomPainter rendering the scrolling neon price line,
-/// directional gradient fill, Entry price dashed line, and Liquidation danger line.
+/// subtle EMA(20) trend line underneath, directional gradient fill, Entry line, and LIQ line.
 class LiveChartPainter extends CustomPainter {
   const LiveChartPainter({
     required this.prices,
+    required this.emaPrices,
     required this.currentPrice,
     this.openPosition,
   });
 
   final List<double> prices;
+  final List<double> emaPrices;
   final double currentPrice;
   final TradePosition? openPosition;
 
@@ -30,14 +32,17 @@ class LiveChartPainter extends CustomPainter {
     final chartWidth = max(10.0, size.width - leftPad - rightPad);
     final chartHeight = max(10.0, size.height - topPad - bottomPad);
 
-    // Determine dynamic Y-axis bounds including open position Entry and nearby LIQ line.
+    // Determine dynamic Y-axis bounds including EMA, Entry, and nearby LIQ line.
     var minP = prices.reduce(min);
     var maxP = prices.reduce(max);
+    if (emaPrices.isNotEmpty) {
+      minP = min(minP, emaPrices.reduce(min));
+      maxP = max(maxP, emaPrices.reduce(max));
+    }
     if (openPosition != null) {
       minP = min(minP, openPosition!.entryPrice);
       maxP = max(maxP, openPosition!.entryPrice);
       final liq = openPosition!.liquidationPrice;
-      // Include LIQ inside the scale when it is within 8% of current price so the player sees danger clearly.
       if ((liq - currentPrice).abs() / max(1.0, currentPrice) <= 0.08) {
         minP = min(minP, liq);
         maxP = max(maxP, liq);
@@ -78,16 +83,41 @@ class LiveChartPainter extends CustomPainter {
       );
     }
 
-    // 2. Determine line color: green when rising, crimson when falling
-    final anchorIdx = max(0, prices.length - 12);
+    final stepX =
+        prices.length > 1 ? chartWidth / (prices.length - 1) : chartWidth;
+
+    // 2. Subtle semi-transparent gold/cyan EMA(20) trend line underneath main price curve
+    if (emaPrices.length >= 2) {
+      final emaPath = Path();
+      final count = min(emaPrices.length, prices.length);
+      for (var i = 0; i < count; i++) {
+        final x = leftPad + i * stepX;
+        final y = priceToY(emaPrices[i]);
+        if (i == 0) {
+          emaPath.moveTo(x, y);
+        } else {
+          emaPath.lineTo(x, y);
+        }
+      }
+      canvas.drawPath(
+        emaPath,
+        Paint()
+          ..color = AppColors.gold.withValues(alpha: 0.50)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.9
+          ..strokeJoin = StrokeJoin.round
+          ..strokeCap = StrokeCap.round,
+      );
+    }
+
+    // 3. Determine line color: green when above recent anchor / rising, crimson when falling
+    final anchorIdx = max(0, prices.length - 10);
     final isRising = currentPrice >= prices[anchorIdx];
     final lineColor = isRising ? AppColors.profit : AppColors.loss;
 
-    // 3. Build glowing price curve and gradient area fill
+    // 4. Build glowing price curve and gradient area fill
     final path = Path();
     final fillPath = Path();
-    final stepX =
-        prices.length > 1 ? chartWidth / (prices.length - 1) : chartWidth;
 
     for (var i = 0; i < prices.length; i++) {
       final x = leftPad + i * stepX;
@@ -115,7 +145,7 @@ class LiveChartPainter extends CustomPainter {
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
           colors: [
-            lineColor.withValues(alpha: 0.30),
+            lineColor.withValues(alpha: 0.28),
             lineColor.withValues(alpha: 0.01),
           ],
         ).createShader(
@@ -127,7 +157,7 @@ class LiveChartPainter extends CustomPainter {
     canvas.drawPath(
       path,
       Paint()
-        ..color = lineColor.withValues(alpha: 0.42)
+        ..color = lineColor.withValues(alpha: 0.40)
         ..style = PaintingStyle.stroke
         ..strokeWidth = 6.0
         ..strokeJoin = StrokeJoin.round
@@ -146,7 +176,7 @@ class LiveChartPainter extends CustomPainter {
         ..strokeCap = StrokeCap.round,
     );
 
-    // 4. Open position ENTRY and LIQUIDATION dashed lines
+    // 5. Open position ENTRY and LIQUIDATION dashed lines
     if (openPosition != null) {
       final entryY = priceToY(openPosition!.entryPrice);
       _drawDashedLine(
@@ -184,7 +214,7 @@ class LiveChartPainter extends CustomPainter {
       );
     }
 
-    // 5. Glowing live price head dot + right-side price badge
+    // 6. Glowing live price head dot + right-side price badge
     canvas.drawCircle(
       Offset(lastX, lastY),
       9.0,
@@ -298,5 +328,6 @@ class LiveChartPainter extends CustomPainter {
   bool shouldRepaint(covariant LiveChartPainter oldDelegate) =>
       oldDelegate.currentPrice != currentPrice ||
       oldDelegate.prices.length != prices.length ||
+      oldDelegate.emaPrices.length != emaPrices.length ||
       oldDelegate.openPosition != openPosition;
 }
