@@ -1,51 +1,36 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../models/market_phase.dart';
-
-/// High-contrast dark mode color palette for the financial game dashboard.
+/// Deep OLED / Neon color tokens for Juodoji Gulbė (Black Swan).
 class AppColors {
   const AppColors._();
 
-  static const Color background = Color(0xFF0B0F17);
-  static const Color surface = Color(0xFF131A26);
-  static const Color surfaceElevated = Color(0xFF1B2435);
-  static const Color border = Color(0xFF28344B);
+  static const Color background = Color(0xFF060913);
+  static const Color surface = Color(0xFF0D1322);
+  static const Color surfaceElevated = Color(0xFF151E33);
+  static const Color border = Color(0xFF23304A);
 
-  static const Color textPrimary = Color(0xFFF3F6FC);
-  static const Color textSecondary = Color(0xFF9FB0C9);
+  static const Color textPrimary = Color(0xFFF4F7FF);
+  static const Color textSecondary = Color(0xFF94A3B8);
 
-  static const Color accent = Color(0xFF38BDF8);
-  static const Color profit = Color(0xFF22C55E);
-  static const Color loss = Color(0xFFEF4444);
-  static const Color warning = Color(0xFFF59E0B);
-  static const Color purple = Color(0xFFA855F7);
-
-  static Color phaseColor(MarketPhase phase) {
-    switch (phase) {
-      case MarketPhase.bull:
-        return profit;
-      case MarketPhase.sideways:
-        return accent;
-      case MarketPhase.bear:
-        return warning;
-      case MarketPhase.crisis:
-        return loss;
-    }
-  }
+  static const Color cyan = Color(0xFF22D3EE);
+  static const Color gold = Color(0xFFFACC15);
+  static const Color crimson = Color(0xFFF43F5E);
+  static const Color emerald = Color(0xFF10B981);
+  static const Color violet = Color(0xFFA855F7);
 }
 
-/// Application theme builder configured for crisp high-contrast Dark Mode.
+/// High-contrast OLED Dark Mode theme for desktop and mobile.
 class AppTheme {
   const AppTheme._();
 
   static ThemeData get darkTheme {
-    const colorScheme = ColorScheme.dark(
-      primary: AppColors.accent,
-      secondary: AppColors.profit,
-      error: AppColors.loss,
+    const scheme = ColorScheme.dark(
+      primary: AppColors.cyan,
+      secondary: AppColors.gold,
+      error: AppColors.crimson,
       surface: AppColors.surface,
-      onPrimary: Color(0xFF04131E),
-      onSecondary: Color(0xFF03190B),
+      onPrimary: Color(0xFF04101A),
+      onSecondary: Color(0xFF1C1302),
       onSurface: AppColors.textPrimary,
       onError: Colors.white,
     );
@@ -53,7 +38,7 @@ class AppTheme {
     return ThemeData(
       useMaterial3: true,
       brightness: Brightness.dark,
-      colorScheme: colorScheme,
+      colorScheme: scheme,
       scaffoldBackgroundColor: AppColors.background,
       cardTheme: CardThemeData(
         color: AppColors.surface,
@@ -61,34 +46,7 @@ class AppTheme {
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(14),
-          side: const BorderSide(color: AppColors.border, width: 1),
-        ),
-      ),
-      appBarTheme: const AppBarTheme(
-        backgroundColor: AppColors.surface,
-        foregroundColor: AppColors.textPrimary,
-        elevation: 0,
-        surfaceTintColor: Colors.transparent,
-      ),
-      dividerTheme: const DividerThemeData(
-        color: AppColors.border,
-        thickness: 1,
-      ),
-      inputDecorationTheme: InputDecorationTheme(
-        filled: true,
-        fillColor: AppColors.surfaceElevated,
-        labelStyle: const TextStyle(color: AppColors.textSecondary),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(10),
-          borderSide: const BorderSide(color: AppColors.border),
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(10),
-          borderSide: const BorderSide(color: AppColors.border),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(10),
-          borderSide: const BorderSide(color: AppColors.accent, width: 1.5),
+          side: const BorderSide(color: AppColors.border, width: 1.1),
         ),
       ),
       snackBarTheme: const SnackBarThemeData(

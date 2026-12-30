@@ -1,34 +1,23 @@
-/// Utility functions for formatting Lithuanian currency, percentages, and quantities.
+/// Formatting utilities for Lithuanian EUR amounts and multipliers.
 class Formatters {
   const Formatters._();
 
-  /// Formats [amount] in EUR with space thousands separator (e.g. `5 000,00 €`).
-  static String eur(double amount, {int decimals = 2, bool showSign = false}) {
-    final isNegative = amount < 0;
-    final absVal = amount.abs();
-    final fixed = absVal.toStringAsFixed(decimals);
-    final parts = fixed.split('.');
-    final intPart = _groupThousands(parts[0]);
-    final fracPart = parts.length > 1 ? ',${parts[1]}' : '';
-
-    final prefix = isNegative
-        ? '-'
-        : (showSign && absVal > 0 ? '+' : '');
-    return '$prefix$intPart$fracPart €';
+  static String eur(double amount, {bool showSign = false}) {
+    final negative = amount < 0;
+    final rounded = amount.abs().round().toString();
+    final grouped = _groupThousands(rounded);
+    final prefix = negative ? '-' : (showSign && amount > 0 ? '+' : '');
+    return '$prefix$grouped €';
   }
 
-  /// Formats [value] as a signed percentage (e.g. `+4.25%` or `-1.80%`).
-  static String percent(double value, {int decimals = 2, bool showSign = true}) {
-    final sign = showSign && value > 0 ? '+' : '';
-    return '$sign${value.toStringAsFixed(decimals)}%';
-  }
-
-  /// Formats asset unit quantity cleanly based on magnitude.
-  static String quantity(double qty) {
-    if (qty == 0) return '0';
-    if (qty.abs() >= 100) return qty.toStringAsFixed(2);
-    if (qty.abs() >= 1) return qty.toStringAsFixed(3);
-    return qty.toStringAsFixed(5);
+  static String mult(double value) {
+    if (value == value.roundToDouble()) {
+      return '×${value.toStringAsFixed(1)}';
+    }
+    final formatted = value.toStringAsFixed(2);
+    return formatted.endsWith('0')
+        ? '×${formatted.substring(0, formatted.length - 1)}'
+        : '×$formatted';
   }
 
   static String _groupThousands(String digits) {

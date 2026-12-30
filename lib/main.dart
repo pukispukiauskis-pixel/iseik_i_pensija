@@ -1,68 +1,29 @@
 import 'package:material_ui/material_ui.dart';
 
-import 'engine/game_controller.dart';
-import 'engine/storage_service.dart';
-import 'models/player_profile.dart';
+import 'engine/run_controller.dart';
 import 'ui/app_theme.dart';
-import 'ui/board_game_screen.dart';
-import 'ui/setup_screen.dart';
+import 'ui/game_screen.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const RetireInTenYearsApp());
+  runApp(const BlackSwanApp());
 }
 
-/// Root widget for the "Išeik į pensiją per 10 žaidimo metų" futuristic board game.
-class RetireInTenYearsApp extends StatefulWidget {
-  const RetireInTenYearsApp({
-    super.key,
-    this.storageService = const StorageService(),
-  });
-
-  final StorageService storageService;
+/// Root widget for the "JUODOJI GULBĖ" (Black Swan) financial roguelite card game.
+class BlackSwanApp extends StatefulWidget {
+  const BlackSwanApp({super.key});
 
   @override
-  State<RetireInTenYearsApp> createState() => _RetireInTenYearsAppState();
+  State<BlackSwanApp> createState() => _BlackSwanAppState();
 }
 
-class _RetireInTenYearsAppState extends State<RetireInTenYearsApp> {
-  late final GameController _controller;
-  bool _isBootstrapping = true;
-  bool _hasActiveProfile = false;
+class _BlackSwanAppState extends State<BlackSwanApp> {
+  late final RunController _controller;
 
   @override
   void initState() {
     super.initState();
-    _controller = GameController(
-      enableRandomEvents: true,
-      autoEmergencyLoan: true,
-      storageService: widget.storageService,
-    );
-    _bootstrap();
-  }
-
-  Future<void> _bootstrap() async {
-    final loaded = await _controller.loadSavedGame();
-    if (!mounted) return;
-    setState(() {
-      _hasActiveProfile = loaded;
-      _isBootstrapping = false;
-    });
-  }
-
-  Future<void> _handleProfileCreated(PlayerProfile profile) async {
-    await _controller.startNewGameWithProfile(profile);
-    if (!mounted) return;
-    setState(() {
-      _hasActiveProfile = true;
-    });
-  }
-
-  void _returnToSetup() {
-    if (!mounted) return;
-    setState(() {
-      _hasActiveProfile = false;
-    });
+    _controller = RunController();
   }
 
   @override
@@ -73,30 +34,11 @@ class _RetireInTenYearsAppState extends State<RetireInTenYearsApp> {
 
   @override
   Widget build(BuildContext context) {
-    Widget home;
-    if (_isBootstrapping) {
-      home = const Scaffold(
-        body: Center(
-          child: CircularProgressIndicator(),
-        ),
-      );
-    } else if (_hasActiveProfile) {
-      home = BoardGameScreen(
-        controller: _controller,
-        onStartNewGameSetup: _returnToSetup,
-      );
-    } else {
-      home = SetupScreen(
-        initialProfile: _controller.player.profile,
-        onStartGame: _handleProfileCreated,
-      );
-    }
-
     return MaterialApp(
-      title: 'Išeik į pensiją per 10 metų',
+      title: 'JUODOJI GULBĖ (Black Swan)',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.darkTheme,
-      home: home,
+      home: GameScreen(controller: _controller),
     );
   }
 }
