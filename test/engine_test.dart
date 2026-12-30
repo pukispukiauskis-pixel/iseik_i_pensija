@@ -951,4 +951,66 @@ void main() {
       );
     });
   });
+
+  group('Phase 6 - Sequential AI Turns & Balanced 40-Quarter Scaling', () {
+    test('rollDice with advanceAiImmediately:false defers AI until advanceSingleAiOpponent is called sequentially', () {
+      final controller = GameController(
+        marketEngine: MarketEngine(random: Random(11)),
+        random: Random(11),
+        enableRandomEvents: false,
+      );
+
+      final res = controller.rollDice(
+        forcedDiceValue: 4,
+        advanceAiImmediately: false,
+      );
+      expect(res, isNotNull);
+      expect(controller.player.boardPosition, 4);
+      // Both AI rivals have not moved yet.
+      expect(controller.player.aiOpponents[0].boardPosition, 0);
+      expect(controller.player.aiOpponents[1].boardPosition, 0);
+
+      // Move Saulius first (index 0).
+      final ai0 = controller.advanceSingleAiOpponent(0, forcedRoll: 5);
+      expect(ai0, isNotNull);
+      expect(controller.player.aiOpponents[0].boardPosition, 5);
+      expect(controller.player.aiOpponents[1].boardPosition, 0);
+
+      // Move Algirdas second (index 1).
+      final ai1 = controller.advanceSingleAiOpponent(1, forcedRoll: 3);
+      expect(ai1, isNotNull);
+      expect(controller.player.aiOpponents[0].boardPosition, 5);
+      expect(controller.player.aiOpponents[1].boardPosition, 3);
+    });
+
+    test('AI passive income growth stays balanced across 5 early quarters and scales with expenses target', () {
+      final controller = GameController(
+        initialPlayer: PlayerState(
+          essentialExpenses: 6000.0,
+          aiOpponents: createInitialAiOpponents(targetExpenses: 6000.0),
+        ),
+        marketEngine: MarketEngine(random: Random(42), initialPhase: MarketPhase.bull),
+        random: Random(42),
+        enableRandomEvents: false,
+      );
+
+      // Simulate 5 full quarters (each 3 rolls of 6 = 18 >= 16 => 1 lap) for both AI rivals.
+      for (var q = 0; q < 5; q++) {
+        for (var r = 0; r < 3; r++) {
+          controller.advanceSingleAiOpponent(0, forcedRoll: 6);
+          controller.advanceSingleAiOpponent(1, forcedRoll: 6);
+        }
+      }
+
+      final saulius = controller.player.aiOpponents[0];
+      final algirdas = controller.player.aiOpponents[1];
+
+      // Neither AI rival should have escaped to retirement in only 5 quarters,
+      // yet both should show meaningful progress (> 10% of 6,000 EUR target).
+      expect(saulius.hasRetired, isFalse);
+      expect(algirdas.hasRetired, isFalse);
+      expect(algirdas.passiveIncome, greaterThan(600.0));
+      expect(algirdas.passiveIncome, lessThan(3000.0));
+    });
+  });
 }

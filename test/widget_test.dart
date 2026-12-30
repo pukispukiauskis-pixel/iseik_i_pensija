@@ -213,4 +213,82 @@ void main() {
     expect(find.text('STARTAS / ALGA'), findsOneWidget);
     expect(find.text('RIDENTI KAULIUKĄ'), findsOneWidget);
   });
+
+  testWidgets(
+    'BoardGameScreen toggles 1x/2x speed, locks Roll Dice during turn, and shows QuarterSummaryDialog on passing START',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      // Place player on tile 15 so ANY dice roll (1..6) is guaranteed to cross/land on tile 0 (STARTAS).
+      final controller = GameController(
+        initialPlayer: const PlayerState(
+          currentQuarter: 1,
+          boardPosition: 15,
+          cash: 5000.0,
+        ),
+        marketEngine: MarketEngine(random: Random(7)),
+        random: Random(7),
+        enableRandomEvents: false,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: BoardGameScreen(
+            controller: controller,
+            onStartNewGameSetup: () {},
+          ),
+        ),
+      );
+
+      // Verify 1x / 2x speed toggle works cleanly.
+      expect(find.text('1x'), findsOneWidget);
+      await tester.tap(find.text('1x'));
+      await tester.pump();
+      expect(find.text('2x'), findsOneWidget);
+
+      // Tap RIDENTI KAULIUKĄ -> button must immediately lock (disabled) preventing double-roll.
+      await tester.tap(find.text('RIDENTI KAULIUKĄ'));
+      await tester.pump(const Duration(milliseconds: 80));
+
+      final rollBtnFinder = find.widgetWithText(FilledButton, 'Ridenama...');
+      expect(rollBtnFinder, findsOneWidget);
+      final FilledButton lockedBtn = tester.widget(rollBtnFinder);
+      expect(lockedBtn.onPressed, isNull);
+
+      // Pump through 2x dice tumble (~350ms) + up to 6 steps (~750ms) + START flash (~160ms).
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+
+      // Crossing tile 0 must open QuarterSummaryDialog.
+      expect(find.text('STARTAS / KETVIRČIO SUVESTINĖ'), findsOneWidget);
+      expect(find.text('Gauta alga'), findsOneWidget);
+      expect(find.text('Tęsti'), findsOneWidget);
+      expect(controller.player.currentQuarter, 2);
+
+      // Dismiss QuarterSummaryDialog and allow any landed tile modal slide-up to finish.
+      await tester.tap(find.text('Tęsti'));
+      await tester.pumpAndSettle();
+
+      // If an interactive tile modal opened after START, close it cleanly.
+      final closeBtn = find.byIcon(Icons.close_rounded);
+      if (closeBtn.evaluate().isNotEmpty) {
+        await tester.tap(closeBtn.first);
+        await tester.pump(const Duration(milliseconds: 300));
+      }
+
+      // Pump through sequential AI turns (Saulius -> Algirdas) at 2x speed.
+      for (var i = 0; i < 25; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+
+      // Control returns to player and both AI opponents have moved.
+      expect(find.text('RIDENTI KAULIUKĄ'), findsOneWidget);
+      expect(controller.player.aiOpponents[0].boardPosition, greaterThan(0));
+      expect(controller.player.aiOpponents[1].boardPosition, greaterThan(0));
+    },
+  );
 }

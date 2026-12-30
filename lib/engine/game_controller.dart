@@ -38,6 +38,23 @@ class DiceRollResult {
   final bool triggeredLifeEvent;
 }
 
+/// Outcome returned when a single AI rival executes its sequential board turn.
+class AiTurnResult {
+  const AiTurnResult({
+    required this.opponent,
+    required this.diceValue,
+    required this.previousPosition,
+    required this.newPosition,
+    required this.passedStart,
+  });
+
+  final AiOpponent opponent;
+  final int diceValue;
+  final int previousPosition;
+  final int newPosition;
+  final bool passedStart;
+}
+
 /// Central ChangeNotifier orchestrating game state, trading, loans, events,
 /// player activities, burnout penalties, city properties, custom profiles, and auto-save.
 class GameController extends ChangeNotifier {
@@ -203,12 +220,18 @@ class GameController extends ChangeNotifier {
     await saveGame();
   }
 
+  /// Generates a single 1–6 die face using the controller's RNG (keeps tests deterministic).
+  int generateDiceValue() => 1 + _random.nextInt(6);
+
   /// Rolls a 1–6 die, moves the player around the 16-tile board (`% 16`),
   /// triggers [nextQuarter] when crossing or landing on tile 0 (STARTAS / ALGA),
-  /// applies instant tile effects, advances the 2 AI rivals, and auto-saves.
+  /// applies instant tile effects, optionally advances AI rivals immediately
+  /// (set [advanceAiImmediately] to false when animating sequential AI turns in UI),
+  /// and auto-saves.
   DiceRollResult? rollDice({
     int? forcedDiceValue,
     List<int>? forcedAiRolls,
+    bool advanceAiImmediately = true,
   }) {
     if (_player.isGameOver || _player.hasPendingLifeEvent) return null;
 
@@ -275,9 +298,10 @@ class GameController extends ChangeNotifier {
       }
     }
 
-    // Advance the 2 AI rivals along the same 16-tile board.
-    final updatedAi = _advanceAiOpponents(forcedAiRolls: forcedAiRolls);
-    _player = _player.copyWith(aiOpponents: updatedAi);
+    if (advanceAiImmediately) {
+      final updatedAi = _advanceAiOpponents(forcedAiRolls: forcedAiRolls);
+      _player = _player.copyWith(aiOpponents: updatedAi);
+    }
 
     notifyListeners();
     _triggerAutoSave();
@@ -295,67 +319,111 @@ class GameController extends ChangeNotifier {
     );
   }
 
+  /// Executes a single AI rival's turn sequentially (used by animated board UI).
+  AiTurnResult? advanceSingleAiOpponent(
+    int aiIndex, {
+    int? forcedRoll,
+  }) {
+    if (_player.isGameOver) return null;
+
+    final currentList = _player.aiOpponents.isEmpty
+        ? createInitialAiOpponents(targetExpenses: _player.essentialExpenses)
+        : _player.aiOpponents;
+    if (aiIndex < 0 || aiIndex >= currentList.length) return null;
+
+    final ai = currentList[aiIndex];
+    final updatedAi = _stepAiOpponent(ai, forcedRoll: forcedRoll);
+
+    final nextList = List<AiOpponent>.from(currentList);
+    nextList[aiIndex] = updatedAi.opponent;
+    _player = _player.copyWith(
+      aiOpponents: List<AiOpponent>.unmodifiable(nextList),
+    );
+    notifyListeners();
+    _triggerAutoSave();
+    return updatedAi;
+  }
+
   List<AiOpponent> _advanceAiOpponents({List<int>? forcedAiRolls}) {
-    final tileCount = _boardTiles.length;
     final currentList = _player.aiOpponents.isEmpty
         ? createInitialAiOpponents(targetExpenses: _player.essentialExpenses)
         : _player.aiOpponents;
 
     final updated = <AiOpponent>[];
     for (var i = 0; i < currentList.length; i++) {
-      final ai = currentList[i];
       final roll = (forcedAiRolls != null && i < forcedAiRolls.length)
-          ? forcedAiRolls[i].clamp(1, 6)
-          : (1 + _random.nextInt(6));
-      final rawPos = ai.boardPosition + roll;
-      final passedStart = rawPos >= tileCount;
-      final newPos = rawPos % tileCount;
-
-      var passiveIncome = ai.passiveIncome;
-      var targetExpenses = ai.targetExpenses;
-      var completedQuarters = ai.completedQuarters;
-
-      if (passedStart) {
-        completedQuarters += 1;
-        passiveIncome = max(
-          0.0,
-          passiveIncome + _computeAiQuarterlyGrowth(ai.riskProfile),
-        );
-        if (completedQuarters % 4 == 0) {
-          targetExpenses *= (1.0 + annualInflationRate);
-        }
-      }
-
-      updated.add(
-        ai.copyWith(
-          boardPosition: newPos,
-          lastDiceRoll: roll,
-          passiveIncome: passiveIncome,
-          targetExpenses: targetExpenses,
-          completedQuarters: completedQuarters,
-        ),
-      );
+          ? forcedAiRolls[i]
+          : null;
+      updated.add(_stepAiOpponent(currentList[i], forcedRoll: roll).opponent);
     }
 
     return List<AiOpponent>.unmodifiable(updated);
   }
 
-  double _computeAiQuarterlyGrowth(AiRiskProfile profile) {
+  AiTurnResult _stepAiOpponent(AiOpponent ai, {int? forcedRoll}) {
+    final tileCount = _boardTiles.length;
+    final previousPos = ai.boardPosition;
+    final roll = (forcedRoll ?? (1 + _random.nextInt(6))).clamp(1, 6);
+    final rawPos = previousPos + roll;
+    final passedStart = rawPos >= tileCount;
+    final newPos = rawPos % tileCount;
+
+    var passiveIncome = ai.passiveIncome;
+    var targetExpenses = ai.targetExpenses;
+    var completedQuarters = ai.completedQuarters;
+
+    if (passedStart) {
+      completedQuarters += 1;
+      passiveIncome = max(
+        0.0,
+        passiveIncome + _computeAiQuarterlyGrowth(ai),
+      );
+      if (completedQuarters % 4 == 0) {
+        targetExpenses *= (1.0 + annualInflationRate);
+      }
+    }
+
+    final updated = ai.copyWith(
+      boardPosition: newPos,
+      lastDiceRoll: roll,
+      passiveIncome: passiveIncome,
+      targetExpenses: targetExpenses,
+      completedQuarters: completedQuarters,
+    );
+
+    return AiTurnResult(
+      opponent: updated,
+      diceValue: roll,
+      previousPosition: previousPos,
+      newPosition: newPos,
+      passedStart: passedStart,
+    );
+  }
+
+  /// Computes balanced quarterly passive income growth scaled to the AI's retirement target
+  /// so rivals remain competitive across the full 40-quarter (10-year) horizon.
+  double _computeAiQuarterlyGrowth(AiOpponent ai) {
     final rollFactor = _random.nextDouble();
-    switch (profile) {
+    final targetScale = max(1000.0, ai.targetExpenses);
+
+    switch (ai.riskProfile) {
       case AiRiskProfile.cryptoAggressive:
+        // ~4.0% of retirement target baseline; surges in bull runs, pulls back in bear/crisis.
+        final base = targetScale * 0.040;
         return switch (marketPhase) {
-          MarketPhase.bull => 260.0 + rollFactor * 220.0,
-          MarketPhase.sideways => 80.0 + rollFactor * 110.0,
-          MarketPhase.bear => -50.0 + rollFactor * 130.0,
-          MarketPhase.crisis => -110.0 + rollFactor * 150.0,
+          MarketPhase.bull => base * (1.35 + rollFactor * 0.85),
+          MarketPhase.sideways => base * (0.45 + rollFactor * 0.55),
+          MarketPhase.bear => base * (-0.25 + rollFactor * 0.55),
+          MarketPhase.crisis => base * (-0.65 + rollFactor * 0.65),
         };
       case AiRiskProfile.etfSteady:
+        // ~3.4% of retirement target baseline; compounds steadily across all 40 quarters.
+        final base = targetScale * 0.034;
         return switch (marketPhase) {
-          MarketPhase.bull => 170.0 + rollFactor * 120.0,
-          MarketPhase.sideways => 120.0 + rollFactor * 90.0,
-          MarketPhase.bear => 60.0 + rollFactor * 70.0,
-          MarketPhase.crisis => 30.0 + rollFactor * 60.0,
+          MarketPhase.bull => base * (1.10 + rollFactor * 0.45),
+          MarketPhase.sideways => base * (0.85 + rollFactor * 0.35),
+          MarketPhase.bear => base * (0.45 + rollFactor * 0.30),
+          MarketPhase.crisis => base * (0.20 + rollFactor * 0.25),
         };
     }
   }

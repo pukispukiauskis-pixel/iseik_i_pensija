@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/game_controller.dart';
@@ -9,11 +11,13 @@ import 'widgets/board_grid.dart';
 import 'widgets/board_tile_modal.dart';
 import 'widgets/life_event_dialog.dart';
 import 'widgets/macro_news_banner.dart';
+import 'widgets/quarter_summary_dialog.dart';
 import 'widgets/rivals_panel.dart';
 import 'widgets/victory_overlay.dart';
 
-/// Main Stage 5 Futuristic Board Game Screen featuring a 5x5 (16-tile) neon board,
-/// procedural dice, 2 AI competitors, and 3-tab bottom navigation.
+/// Main Futuristic Board Game Screen featuring deliberate step-by-step pacing,
+/// 700ms animated dice roll, sequential AI turns, 1x/2x speed toggle,
+/// QuarterSummaryDialog, floating feedback badges, and 3-tab bottom navigation.
 class BoardGameScreen extends StatefulWidget {
   const BoardGameScreen({
     super.key,
@@ -30,9 +34,30 @@ class BoardGameScreen extends StatefulWidget {
 
 class _BoardGameScreenState extends State<BoardGameScreen> {
   int _selectedTabIndex = 0;
-  bool _isRolling = false;
-  String _statusMessage = 'Paspauskite „RIDENTI KAULIUKĄ“, kad pradėtumėte ėjimą!';
+
+  // Turn pacing & animation state
+  bool _isTurnInProgress = false;
+  bool _isRollingDice = false;
+  bool _suppressAutoLifeDialog = false;
+  int _speedMultiplier = 1; // 1x or 2x
+
+  int? _visualPlayerPos;
+  List<int>? _visualAiPositions;
+  int? _visualDiceValue;
+  double _diceSpinTurns = 0.0;
+  int? _highlightedTileIndex;
+  bool _startFlashActive = false;
+
+  String _statusMessage = 'Tavo ėjimas! Paspausk „RIDENTI KAULIUKĄ“.';
+  String? _rollButtonLabel;
+  String? _floatingFeedbackText;
+  Color? _floatingFeedbackColor;
+  Timer? _feedbackTimer;
+
   String? _shownPendingEventKey;
+
+  Duration _scaledMs(int baseMs) =>
+      Duration(milliseconds: (baseMs / _speedMultiplier).round());
 
   @override
   void initState() {
@@ -52,11 +77,13 @@ class _BoardGameScreenState extends State<BoardGameScreen> {
 
   @override
   void dispose() {
+    _feedbackTimer?.cancel();
     widget.controller.removeListener(_handleControllerUpdate);
     super.dispose();
   }
 
   void _handleControllerUpdate() {
+    if (_suppressAutoLifeDialog) return;
     final pending = widget.controller.player.pendingLifeEvent;
     if (pending == null) {
       _shownPendingEventKey = null;
@@ -68,7 +95,7 @@ class _BoardGameScreenState extends State<BoardGameScreen> {
     _shownPendingEventKey = eventKey;
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+      if (!mounted || _suppressAutoLifeDialog) return;
       final currentPending = widget.controller.player.pendingLifeEvent;
       if (currentPending != null) {
         showLifeEventDialog(
@@ -80,56 +107,227 @@ class _BoardGameScreenState extends State<BoardGameScreen> {
     });
   }
 
+  void _toggleSpeed() {
+    setState(() {
+      _speedMultiplier = _speedMultiplier == 1 ? 2 : 1;
+    });
+  }
+
+  void _showFloatingFeedback(String text, Color color) {
+    _feedbackTimer?.cancel();
+    setState(() {
+      _floatingFeedbackText = text;
+      _floatingFeedbackColor = color;
+    });
+    _feedbackTimer = Timer(_scaledMs(1800), () {
+      if (!mounted) return;
+      setState(() {
+        _floatingFeedbackText = null;
+        _floatingFeedbackColor = null;
+      });
+    });
+  }
+
   Future<void> _handleRollDice() async {
-    if (_isRolling ||
-        widget.controller.player.isGameOver ||
-        widget.controller.player.hasPendingLifeEvent) {
+    final controller = widget.controller;
+    if (_isTurnInProgress ||
+        controller.player.isGameOver ||
+        controller.player.hasPendingLifeEvent) {
       return;
     }
 
-    setState(() => _isRolling = true);
-    await Future<void>.delayed(const Duration(milliseconds: 220));
-    if (!mounted) return;
+    final tileCount = controller.boardTiles.length;
+    final startPos = controller.player.boardPosition;
+    final targetDice = controller.generateDiceValue();
 
-    final result = widget.controller.rollDice();
     setState(() {
-      _isRolling = false;
-      if (result != null) {
-        _statusMessage = result.messageLt;
-      }
+      _isTurnInProgress = true;
+      _isRollingDice = true;
+      _suppressAutoLifeDialog = true;
+      _highlightedTileIndex = null;
+      _startFlashActive = false;
+      _visualPlayerPos = startPos;
+      _visualAiPositions = controller.player.aiOpponents
+          .map((ai) => ai.boardPosition)
+          .toList();
+      _rollButtonLabel = 'Ridenama...';
+      _statusMessage = 'Kauliukas rieda...';
     });
 
-    if (result == null || !mounted || widget.controller.player.isGameOver) {
-      return;
+    try {
+      // 1. Dice tumbling animation (~700 ms at 1x, ~350 ms at 2x)
+      const tumbleSteps = 7;
+      for (var step = 0; step < tumbleSteps; step++) {
+        if (!mounted) return;
+        setState(() {
+          _visualDiceValue = ((step * 2 + targetDice) % 6) + 1;
+          _diceSpinTurns += 0.25;
+        });
+        await Future<void>.delayed(_scaledMs(100));
+      }
+      if (!mounted) return;
+
+      setState(() {
+        _isRollingDice = false;
+        _visualDiceValue = targetDice;
+        _statusMessage = 'Išridenta $targetDice! Judama lenta...';
+        _rollButtonLabel = 'Eini ($targetDice)...';
+      });
+
+      // 2. Step-by-step player movement (~250 ms per tile at 1x, ~125 ms at 2x)
+      var currentPos = startPos;
+      for (var hop = 1; hop <= targetDice; hop++) {
+        currentPos = (currentPos + 1) % tileCount;
+        if (!mounted) return;
+        final isStart = currentPos == 0;
+        setState(() {
+          _visualPlayerPos = currentPos;
+          _startFlashActive = isStart;
+        });
+        await Future<void>.delayed(_scaledMs(250));
+        if (isStart && mounted) {
+          // Brief green highlight pause when passing/landing on tile 0 (STARTAS / ALGA)
+          await Future<void>.delayed(_scaledMs(280));
+          if (!mounted) return;
+          setState(() => _startFlashActive = false);
+        }
+      }
+
+      if (!mounted) return;
+
+      // 3. Apply player roll logic in GameController (deferring AI rivals until after player modal)
+      final result = controller.rollDice(
+        forcedDiceValue: targetDice,
+        advanceAiImmediately: false,
+      );
+      if (result == null || !mounted) return;
+
+      setState(() {
+        _visualPlayerPos = result.newPosition;
+        _highlightedTileIndex = result.newPosition;
+        _statusMessage = result.messageLt;
+      });
+
+      // Floating visual feedback badge for instant energy/cash changes
+      if (result.energyDeltaApplied > 0) {
+        _showFloatingFeedback(
+          '+${result.energyDeltaApplied}% ⚡',
+          AppColors.profit,
+        );
+      } else if (result.cashDeltaApplied < 0) {
+        _showFloatingFeedback(
+          Formatters.eur(result.cashDeltaApplied, decimals: 0),
+          AppColors.loss,
+        );
+      } else if (result.passedStart) {
+        _showFloatingFeedback('STARTAS • +ALGA', AppColors.profit);
+      }
+
+      // 4. QuarterSummaryDialog when crossing or landing on 0 (STARTAS / ALGA)
+      if (result.passedStart &&
+          !controller.player.isGameOver &&
+          controller.player.lastQuarterSummary != null) {
+        await showQuarterSummaryDialog(
+          context: context,
+          summary: controller.player.lastQuarterSummary!,
+          currentExpenses: controller.player.essentialExpenses,
+        );
+      }
+      if (!mounted || controller.player.isGameOver) return;
+
+      // 5. Life Event modal (if triggered by quarter start or landing on Life Event tile)
+      if (controller.player.pendingLifeEvent != null) {
+        final pending = controller.player.pendingLifeEvent!;
+        _shownPendingEventKey =
+            '${controller.player.currentQuarter}_${pending.id}';
+        await showLifeEventDialog(
+          context: context,
+          controller: controller,
+          event: pending,
+        );
+      }
+      if (!mounted || controller.player.isGameOver) return;
+
+      // 6. Interactive tile modal (Crypto, ETF, NT, Futures, Bank, Market News)
+      const interactiveTypes = <BoardTileType>{
+        BoardTileType.cryptoExchange,
+        BoardTileType.stocksEtf,
+        BoardTileType.realEstateBusiness,
+        BoardTileType.futuresLeverage,
+        BoardTileType.bankLoans,
+        BoardTileType.marketNews,
+      };
+      if (interactiveTypes.contains(result.landedTile.type)) {
+        await showBoardTileModal(
+          context: context,
+          controller: controller,
+          tile: result.landedTile,
+          onOpenExchangeTab: () => setState(() => _selectedTabIndex = 1),
+        );
+      }
+      if (!mounted || controller.player.isGameOver) return;
+
+      // 7. Sequential AI opponent turns (Saulius -> Algirdas)
+      await _runSequentialAiTurns();
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isTurnInProgress = false;
+          _isRollingDice = false;
+          _suppressAutoLifeDialog = false;
+          _visualPlayerPos = null;
+          _visualAiPositions = null;
+          _visualDiceValue = null;
+          _startFlashActive = false;
+          _rollButtonLabel = null;
+          if (!widget.controller.player.isGameOver) {
+            _statusMessage = 'Tavo ėjimas! Paspausk „RIDENTI KAULIUKĄ“.';
+          }
+        });
+      }
     }
+  }
 
-    // Open interactive modal for actionable tiles (except life events which open AlertDialog).
-    final interactiveTypes = <BoardTileType>{
-      BoardTileType.cryptoExchange,
-      BoardTileType.stocksEtf,
-      BoardTileType.realEstateBusiness,
-      BoardTileType.futuresLeverage,
-      BoardTileType.bankLoans,
-      BoardTileType.marketNews,
-    };
+  Future<void> _runSequentialAiTurns() async {
+    final controller = widget.controller;
+    final tileCount = controller.boardTiles.length;
+    final aiCount = controller.player.aiOpponents.length;
+    if (aiCount == 0) return;
 
-    if (interactiveTypes.contains(result.landedTile.type) &&
-        !widget.controller.player.hasPendingLifeEvent) {
-      await Future<void>.delayed(const Duration(milliseconds: 260));
-      if (!mounted || widget.controller.player.hasPendingLifeEvent) return;
-      await showBoardTileModal(
-        context: context,
-        controller: widget.controller,
-        tile: result.landedTile,
-        onOpenExchangeTab: () => setState(() => _selectedTabIndex = 1),
-      );
-    } else if (!result.triggeredLifeEvent) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(result.messageLt),
-          duration: const Duration(seconds: 2),
-        ),
-      );
+    final currentPositions = controller.player.aiOpponents
+        .map((ai) => ai.boardPosition)
+        .toList();
+
+    for (var i = 0; i < aiCount; i++) {
+      if (!mounted || controller.player.isGameOver) return;
+      final rivalName = controller.player.aiOpponents[i].name;
+      final turnLabel = i == 0
+          ? 'Sauliaus ėjimas...'
+          : (i == 1 ? 'Algirdo ėjimas...' : '$rivalName ėjimas...');
+
+      setState(() {
+        _highlightedTileIndex = null;
+        _statusMessage = turnLabel;
+        _rollButtonLabel = turnLabel;
+        _visualAiPositions = List<int>.from(currentPositions);
+      });
+
+      final aiResult = controller.advanceSingleAiOpponent(i);
+      if (aiResult == null) continue;
+
+      // Animate this AI rival stepping across ~500 ms total (~250 ms at 2x)
+      final steps = aiResult.diceValue;
+      final perStepMs = (500 / steps).round().clamp(65, 200);
+      var pos = aiResult.previousPosition;
+      for (var hop = 0; hop < steps; hop++) {
+        pos = (pos + 1) % tileCount;
+        currentPositions[i] = pos;
+        if (!mounted) return;
+        setState(() {
+          _visualAiPositions = List<int>.from(currentPositions);
+        });
+        await Future<void>.delayed(_scaledMs(perStepMs));
+      }
     }
   }
 
@@ -182,6 +380,8 @@ class _BoardGameScreenState extends State<BoardGameScreen> {
                   children: [
                     _BoardHudBar(
                       controller: controller,
+                      speedMultiplier: _speedMultiplier,
+                      onToggleSpeed: _toggleSpeed,
                       onRequestNewGame: _confirmNewGame,
                     ),
                     Expanded(
@@ -191,16 +391,30 @@ class _BoardGameScreenState extends State<BoardGameScreen> {
                           // Tab 0: 5x5 Futuristic Neon Board
                           _BoardTabView(
                             controller: controller,
-                            isRollingDice: _isRolling,
+                            isRollingDice: _isRollingDice,
+                            isRollLocked: _isTurnInProgress,
                             statusMessage: _statusMessage,
+                            rollButtonLabel: _rollButtonLabel,
+                            displayPlayerPosition: _visualPlayerPos,
+                            displayAiPositions: _visualAiPositions,
+                            displayDiceValue: _visualDiceValue,
+                            diceSpinTurns: _diceSpinTurns,
+                            highlightedTileIndex: _highlightedTileIndex,
+                            startFlashActive: _startFlashActive,
+                            pawnStepDuration: _scaledMs(210),
+                            floatingFeedbackText: _floatingFeedbackText,
+                            floatingFeedbackColor: _floatingFeedbackColor,
                             onRollDice: _handleRollDice,
-                            onTileTap: (tile) => showBoardTileModal(
-                              context: context,
-                              controller: controller,
-                              tile: tile,
-                              onOpenExchangeTab: () =>
-                                  setState(() => _selectedTabIndex = 1),
-                            ),
+                            onTileTap: (tile) {
+                              if (_isTurnInProgress) return;
+                              showBoardTileModal(
+                                context: context,
+                                controller: controller,
+                                tile: tile,
+                                onOpenExchangeTab: () =>
+                                    setState(() => _selectedTabIndex = 1),
+                              );
+                            },
                           ),
 
                           // Tab 1: Full Stage 1–3 Portfolio, Exchange, Charts, Futures & Loans
@@ -267,14 +481,36 @@ class _BoardTabView extends StatelessWidget {
   const _BoardTabView({
     required this.controller,
     required this.isRollingDice,
+    required this.isRollLocked,
     required this.statusMessage,
+    required this.rollButtonLabel,
+    required this.displayPlayerPosition,
+    required this.displayAiPositions,
+    required this.displayDiceValue,
+    required this.diceSpinTurns,
+    required this.highlightedTileIndex,
+    required this.startFlashActive,
+    required this.pawnStepDuration,
+    required this.floatingFeedbackText,
+    required this.floatingFeedbackColor,
     required this.onRollDice,
     required this.onTileTap,
   });
 
   final GameController controller;
   final bool isRollingDice;
+  final bool isRollLocked;
   final String statusMessage;
+  final String? rollButtonLabel;
+  final int? displayPlayerPosition;
+  final List<int>? displayAiPositions;
+  final int? displayDiceValue;
+  final double diceSpinTurns;
+  final int? highlightedTileIndex;
+  final bool startFlashActive;
+  final Duration pawnStepDuration;
+  final String? floatingFeedbackText;
+  final Color? floatingFeedbackColor;
   final VoidCallback onRollDice;
   final ValueChanged<BoardTile> onTileTap;
 
@@ -314,7 +550,18 @@ class _BoardTabView extends StatelessWidget {
             child: BoardGrid(
               controller: controller,
               isRollingDice: isRollingDice,
+              isRollLocked: isRollLocked,
               statusMessage: statusMessage,
+              rollButtonLabel: rollButtonLabel,
+              displayPlayerPosition: displayPlayerPosition,
+              displayAiPositions: displayAiPositions,
+              displayDiceValue: displayDiceValue,
+              diceSpinTurns: diceSpinTurns,
+              highlightedTileIndex: highlightedTileIndex,
+              startFlashActive: startFlashActive,
+              pawnStepDuration: pawnStepDuration,
+              floatingFeedbackText: floatingFeedbackText,
+              floatingFeedbackColor: floatingFeedbackColor,
               onRollDice: onRollDice,
               onTileTap: onTileTap,
             ),
@@ -328,10 +575,14 @@ class _BoardTabView extends StatelessWidget {
 class _BoardHudBar extends StatelessWidget {
   const _BoardHudBar({
     required this.controller,
+    required this.speedMultiplier,
+    required this.onToggleSpeed,
     required this.onRequestNewGame,
   });
 
   final GameController controller;
+  final int speedMultiplier;
+  final VoidCallback onToggleSpeed;
   final VoidCallback onRequestNewGame;
 
   @override
@@ -396,7 +647,36 @@ class _BoardHudBar extends StatelessWidget {
                   ],
                 ),
               ),
-              const SizedBox(width: 4),
+              const SizedBox(width: 6),
+              // 1x / 2x Animation Speed Toggle
+              Tooltip(
+                message: 'Animacijų greitis: ${speedMultiplier}x',
+                child: OutlinedButton(
+                  onPressed: onToggleSpeed,
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(44, 34),
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    foregroundColor: speedMultiplier == 2
+                        ? AppColors.accent
+                        : AppColors.textSecondary,
+                    side: BorderSide(
+                      color: speedMultiplier == 2
+                          ? AppColors.accent
+                          : AppColors.border,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(9),
+                    ),
+                  ),
+                  child: Text(
+                    '${speedMultiplier}x',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                ),
+              ),
               IconButton(
                 tooltip: 'Naujas žaidimas',
                 onPressed: onRequestNewGame,

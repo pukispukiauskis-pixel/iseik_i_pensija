@@ -7,23 +7,63 @@ import '../../models/models.dart';
 import '../app_theme.dart';
 import 'neon_dice.dart';
 
-/// Futuristic 5x5 outer-perimeter board (16 neon tiles) with smoothly animated player & AI pawns
-/// and an interactive 3x3 cyber center hub containing market phase, dice, and Roll button.
+/// Futuristic 5x5 outer-perimeter board (16 neon tiles) with step-by-step animated
+/// player & AI pawns, active tile highlight, START flash, floating feedback, and dice hub.
 class BoardGrid extends StatelessWidget {
   const BoardGrid({
     super.key,
     required this.controller,
     required this.isRollingDice,
+    required this.isRollLocked,
     required this.statusMessage,
     required this.onRollDice,
     required this.onTileTap,
+    this.displayPlayerPosition,
+    this.displayAiPositions,
+    this.displayDiceValue,
+    this.diceSpinTurns = 0.0,
+    this.highlightedTileIndex,
+    this.startFlashActive = false,
+    this.pawnStepDuration = const Duration(milliseconds: 220),
+    this.rollButtonLabel,
+    this.floatingFeedbackText,
+    this.floatingFeedbackColor,
   });
 
   final GameController controller;
   final bool isRollingDice;
+  final bool isRollLocked;
   final String statusMessage;
   final VoidCallback onRollDice;
   final ValueChanged<BoardTile> onTileTap;
+
+  /// Visual step-by-step position override for the player's pawn.
+  final int? displayPlayerPosition;
+
+  /// Visual step-by-step position overrides for AI opponent pawns.
+  final List<int>? displayAiPositions;
+
+  /// Current die face displayed during rolling animation.
+  final int? displayDiceValue;
+
+  /// Cumulative turns for spin animation on [NeonDice].
+  final double diceSpinTurns;
+
+  /// Tile index given an extra bright neon landing glow.
+  final int? highlightedTileIndex;
+
+  /// Illuminates tile 0 (STARTAS / ALGA) in bright emerald when crossed.
+  final bool startFlashActive;
+
+  /// Duration for pawn cell-to-cell transitions (scaled by 1x / 2x speed).
+  final Duration pawnStepDuration;
+
+  /// Optional status label inside the roll button while locked.
+  final String? rollButtonLabel;
+
+  /// Optional floating feedback badge (e.g. "+15% ⚡" or "-300 €").
+  final String? floatingFeedbackText;
+  final Color? floatingFeedbackColor;
 
   @override
   Widget build(BuildContext context) {
@@ -32,9 +72,20 @@ class BoardGrid extends StatelessWidget {
     final phase = controller.marketPhase;
     final phaseColor = AppColors.phaseColor(phase);
     final playerColor = Color(player.profile.avatarStyle.colorHex);
+
+    final effectivePlayerPos =
+        (displayPlayerPosition ?? player.boardPosition) % tiles.length;
+    final effectiveDice = displayDiceValue ??
+        (player.lastDiceRoll == 0 ? 1 : player.lastDiceRoll);
+
     final canRoll = !player.isGameOver &&
         !player.hasPendingLifeEvent &&
+        !isRollLocked &&
         !isRollingDice;
+
+    final buttonText = player.hasPendingLifeEvent
+        ? 'Išspręskite įvykį'
+        : (rollButtonLabel ?? 'RIDENTI KAULIUKĄ');
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -43,8 +94,8 @@ class BoardGrid extends StatelessWidget {
         final cellSize = boardSide / 5.0;
         final isCompact = boardSide < 420.0;
 
-        final playerTile = tiles[player.boardPosition % tiles.length];
-        final pawnSize = isCompact ? 18.0 : 24.0;
+        final playerTile = tiles[effectivePlayerPos];
+        final pawnSize = isCompact ? 16.0 : 23.0;
 
         return Center(
           child: SizedBox(
@@ -76,13 +127,15 @@ class BoardGrid extends StatelessWidget {
                 // 16 perimeter neon tiles
                 for (final tile in tiles)
                   Positioned(
-                    left: tile.gridCol * cellSize + 3,
-                    top: tile.gridRow * cellSize + 3,
-                    width: cellSize - 6,
-                    height: cellSize - 6,
+                    left: tile.gridCol * cellSize + 2.5,
+                    top: tile.gridRow * cellSize + 2.5,
+                    width: cellSize - 5,
+                    height: cellSize - 5,
                     child: _BoardTileCell(
                       tile: tile,
-                      isPlayerHere: tile.index == player.boardPosition,
+                      isPlayerHere: tile.index == effectivePlayerPos,
+                      isLandedHighlight: tile.index == highlightedTileIndex,
+                      isStartFlash: tile.index == 0 && startFlashActive,
                       isCrisis: phase == MarketPhase.crisis,
                       isCompact: isCompact,
                       onTap: () => onTileTap(tile),
@@ -96,7 +149,7 @@ class BoardGrid extends StatelessWidget {
                   width: cellSize * 3 - 12,
                   height: cellSize * 3 - 12,
                   child: Container(
-                    padding: EdgeInsets.all(isCompact ? 8 : 14),
+                    padding: EdgeInsets.all(isCompact ? 7 : 14),
                     decoration: BoxDecoration(
                       gradient: RadialGradient(
                         center: Alignment.center,
@@ -112,149 +165,210 @@ class BoardGrid extends StatelessWidget {
                         width: 1.2,
                       ),
                     ),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    child: Stack(
+                      alignment: Alignment.center,
                       children: [
-                        // Market Phase pill
-                        Container(
-                          padding: EdgeInsets.symmetric(
-                            horizontal: isCompact ? 7 : 10,
-                            vertical: isCompact ? 3 : 5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: phaseColor.withValues(alpha: 0.16),
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                              color: phaseColor.withValues(alpha: 0.7),
-                            ),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                _phaseIcon(phase),
-                                size: isCompact ? 13 : 15,
-                                color: phaseColor,
+                        Column(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            // Market Phase pill
+                            Container(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: isCompact ? 6 : 10,
+                                vertical: isCompact ? 2.5 : 5,
                               ),
-                              const SizedBox(width: 5),
-                              Flexible(
-                                child: Text(
-                                  phase.displayNameLt,
-                                  style: TextStyle(
-                                    color: phaseColor,
-                                    fontSize: isCompact ? 10 : 12,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                  overflow: TextOverflow.ellipsis,
+                              decoration: BoxDecoration(
+                                color: phaseColor.withValues(alpha: 0.16),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: phaseColor.withValues(alpha: 0.7),
                                 ),
                               ),
-                            ],
-                          ),
-                        ),
-
-                        // Animated procedural neon die
-                        NeonDice(
-                          value: player.lastDiceRoll == 0
-                              ? 1
-                              : player.lastDiceRoll,
-                          accentColor: playerColor,
-                          size: isCompact ? 42 : 60,
-                          isRolling: isRollingDice,
-                        ),
-
-                        // Last move / tile status readout
-                        Text(
-                          statusMessage,
-                          textAlign: TextAlign.center,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: AppColors.textSecondary,
-                            fontSize: isCompact ? 9.5 : 11.5,
-                            height: 1.2,
-                          ),
-                        ),
-
-                        // Primary glowing Roll Dice button
-                        SizedBox(
-                          width: double.infinity,
-                          height: isCompact ? 34 : 44,
-                          child: FilledButton.icon(
-                            onPressed: canRoll ? onRollDice : null,
-                            style: FilledButton.styleFrom(
-                              backgroundColor: playerColor,
-                              foregroundColor: const Color(0xFF04101A),
-                              padding: EdgeInsets.symmetric(
-                                horizontal: isCompact ? 6 : 12,
-                              ),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(11),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    _phaseIcon(phase),
+                                    size: isCompact ? 12 : 15,
+                                    color: phaseColor,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Flexible(
+                                    child: Text(
+                                      phase.displayNameLt,
+                                      style: TextStyle(
+                                        color: phaseColor,
+                                        fontSize: isCompact ? 9.5 : 12,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                            icon: Icon(
-                              player.hasPendingLifeEvent
-                                  ? Icons.lock_rounded
-                                  : Icons.casino_rounded,
-                              size: isCompact ? 15 : 18,
+
+                            // Animated procedural neon die
+                            NeonDice(
+                              value: effectiveDice,
+                              accentColor: playerColor,
+                              size: isCompact ? 40 : 60,
+                              isRolling: isRollingDice,
+                              spinTurns: diceSpinTurns,
                             ),
-                            label: Text(
-                              player.hasPendingLifeEvent
-                                  ? 'Išspręskite įvykį'
-                                  : 'RIDENTI KAULIUKĄ',
+
+                            // Last move / active turn status readout
+                            Text(
+                              statusMessage,
+                              textAlign: TextAlign.center,
+                              maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontSize: isCompact ? 10 : 12.5,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: 0.3,
+                                color: AppColors.textPrimary
+                                    .withValues(alpha: 0.85),
+                                fontSize: isCompact ? 9.5 : 11.5,
+                                fontWeight: FontWeight.w600,
+                                height: 1.2,
+                              ),
+                            ),
+
+                            // Primary glowing Roll Dice button (strictly disabled while busy)
+                            SizedBox(
+                              width: double.infinity,
+                              height: isCompact ? 34 : 44,
+                              child: FilledButton.icon(
+                                onPressed: canRoll ? onRollDice : null,
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: playerColor,
+                                  foregroundColor: const Color(0xFF04101A),
+                                  padding: EdgeInsets.symmetric(
+                                    horizontal: isCompact ? 6 : 12,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(11),
+                                  ),
+                                ),
+                                icon: Icon(
+                                  player.hasPendingLifeEvent || isRollLocked
+                                      ? Icons.hourglass_top_rounded
+                                      : Icons.casino_rounded,
+                                  size: isCompact ? 14 : 18,
+                                ),
+                                label: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    buttonText,
+                                    style: TextStyle(
+                                      fontSize: isCompact ? 10 : 12.5,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 0.3,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+
+                            // Compact pawn legend
+                            Wrap(
+                              spacing: isCompact ? 6 : 10,
+                              runSpacing: 2,
+                              alignment: WrapAlignment.center,
+                              children: [
+                                _PawnLegendDot(
+                                  color: playerColor,
+                                  label: player.profile.playerName,
+                                  isCompact: isCompact,
+                                ),
+                                for (final ai in player.aiOpponents)
+                                  _PawnLegendDot(
+                                    color: Color(ai.colorHex),
+                                    label: ai.name.split(' ').first,
+                                    isCompact: isCompact,
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+
+                        // Floating colored change feedback badge (+15% ⚡, -300 €, etc.)
+                        if (floatingFeedbackText != null)
+                          Positioned(
+                            top: isCompact ? 26 : 42,
+                            child: IgnorePointer(
+                              child: TweenAnimationBuilder<double>(
+                                key: ValueKey<String>(floatingFeedbackText!),
+                                tween: Tween<double>(begin: 0.0, end: 1.0),
+                                duration: const Duration(milliseconds: 240),
+                                builder: (context, t, child) {
+                                  return Transform.translate(
+                                    offset: Offset(0, (1 - t) * 14),
+                                    child: Opacity(opacity: t, child: child),
+                                  );
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xF0080E1A),
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: floatingFeedbackColor ??
+                                          AppColors.profit,
+                                      width: 1.6,
+                                    ),
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: (floatingFeedbackColor ??
+                                                AppColors.profit)
+                                            .withValues(alpha: 0.5),
+                                        blurRadius: 12,
+                                      ),
+                                    ],
+                                  ),
+                                  child: Text(
+                                    floatingFeedbackText!,
+                                    style: TextStyle(
+                                      color: floatingFeedbackColor ??
+                                          AppColors.profit,
+                                      fontSize: isCompact ? 11.5 : 13.5,
+                                      fontWeight: FontWeight.w900,
+                                    ),
+                                  ),
+                                ),
                               ),
                             ),
                           ),
-                        ),
-
-                        // Compact pawn legend
-                        Wrap(
-                          spacing: isCompact ? 6 : 10,
-                          runSpacing: 2,
-                          alignment: WrapAlignment.center,
-                          children: [
-                            _PawnLegendDot(
-                              color: playerColor,
-                              label: player.profile.playerName,
-                              isCompact: isCompact,
-                            ),
-                            for (final ai in player.aiOpponents)
-                              _PawnLegendDot(
-                                color: Color(ai.colorHex),
-                                label: ai.name.split(' ').first,
-                                isCompact: isCompact,
-                              ),
-                          ],
-                        ),
                       ],
                     ),
                   ),
                 ),
 
-                // Smoothly moving AI opponent pawns (offset slightly within each cell)
+                // Smoothly stepping AI opponent pawns
                 for (var i = 0; i < player.aiOpponents.length; i++)
                   _buildAnimatedPawn(
-                    tile: tiles[player.aiOpponents[i].boardPosition % tiles.length],
+                    tile: tiles[(displayAiPositions != null &&
+                                i < displayAiPositions!.length
+                            ? displayAiPositions![i]
+                            : player.aiOpponents[i].boardPosition) %
+                        tiles.length],
                     cellSize: cellSize,
                     pawnSize: pawnSize * 0.86,
-                    offsetX: i == 0 ? 0.24 : 0.76,
-                    offsetY: 0.78,
+                    offsetX: i == 0 ? 0.19 : 0.81,
+                    offsetY: 0.84,
                     color: Color(player.aiOpponents[i].colorHex),
                     letter: player.aiOpponents[i].tokenLetter,
                     isPlayer: false,
                   ),
 
-                // Smoothly moving glowing Player pawn (front & centered upper-right)
+                // Smoothly stepping glowing Player pawn
                 _buildAnimatedPawn(
                   tile: playerTile,
                   cellSize: cellSize,
                   pawnSize: pawnSize,
-                  offsetX: 0.50,
-                  offsetY: 0.25,
+                  offsetX: 0.19,
+                  offsetY: 0.18,
                   color: playerColor,
                   letter: player.profile.playerName.isNotEmpty
                       ? player.profile.playerName.substring(0, 1).toUpperCase()
@@ -283,8 +397,8 @@ class BoardGrid extends StatelessWidget {
     final top = tile.gridRow * cellSize + cellSize * offsetY - pawnSize / 2;
 
     return AnimatedPositioned(
-      duration: const Duration(milliseconds: 420),
-      curve: Curves.easeInOutCubic,
+      duration: pawnStepDuration,
+      curve: Curves.easeInOut,
       left: left,
       top: top,
       width: pawnSize,
@@ -296,7 +410,7 @@ class BoardGrid extends StatelessWidget {
             shape: BoxShape.circle,
             border: Border.all(
               color: isPlayer ? Colors.white : const Color(0xFF070C17),
-              width: isPlayer ? 2.2 : 1.5,
+              width: isPlayer ? 2.0 : 1.4,
             ),
             boxShadow: [
               BoxShadow(
@@ -339,6 +453,8 @@ class _BoardTileCell extends StatelessWidget {
   const _BoardTileCell({
     required this.tile,
     required this.isPlayerHere,
+    required this.isLandedHighlight,
+    required this.isStartFlash,
     required this.isCrisis,
     required this.isCompact,
     required this.onTap,
@@ -346,15 +462,19 @@ class _BoardTileCell extends StatelessWidget {
 
   final BoardTile tile;
   final bool isPlayerHere;
+  final bool isLandedHighlight;
+  final bool isStartFlash;
   final bool isCrisis;
   final bool isCompact;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final accent = Color(tile.accentColorHex);
+    final baseAccent = Color(tile.accentColorHex);
+    final accent = isStartFlash ? AppColors.profit : baseAccent;
     final showDiscount =
         isCrisis && tile.type == BoardTileType.realEstateBusiness;
+    final strongGlow = isLandedHighlight || isStartFlash;
 
     return Tooltip(
       message: '${tile.title}: ${tile.description}',
@@ -364,24 +484,30 @@ class _BoardTileCell extends StatelessWidget {
           onTap: onTap,
           borderRadius: BorderRadius.circular(11),
           child: AnimatedContainer(
-            duration: const Duration(milliseconds: 260),
-            padding: EdgeInsets.all(isCompact ? 3 : 6),
+            duration: const Duration(milliseconds: 220),
+            padding: EdgeInsets.symmetric(
+              horizontal: isCompact ? 3 : 5,
+              vertical: isCompact ? 2 : 5,
+            ),
             decoration: BoxDecoration(
-              color: isPlayerHere
-                  ? accent.withValues(alpha: 0.22)
-                  : const Color(0xFF11192A),
+              color: strongGlow
+                  ? accent.withValues(alpha: 0.34)
+                  : (isPlayerHere
+                      ? accent.withValues(alpha: 0.18)
+                      : const Color(0xFF11192A)),
               borderRadius: BorderRadius.circular(11),
               border: Border.all(
-                color: isPlayerHere
+                color: strongGlow || isPlayerHere
                     ? accent
                     : accent.withValues(alpha: 0.45),
-                width: isPlayerHere ? 2.2 : 1.1,
+                width: strongGlow ? 2.8 : (isPlayerHere ? 2.0 : 1.1),
               ),
-              boxShadow: isPlayerHere
+              boxShadow: strongGlow || isPlayerHere
                   ? [
                       BoxShadow(
-                        color: accent.withValues(alpha: 0.42),
-                        blurRadius: 10,
+                        color: accent.withValues(alpha: strongGlow ? 0.72 : 0.35),
+                        blurRadius: strongGlow ? 16 : 9,
+                        spreadRadius: strongGlow ? 1.5 : 0,
                       ),
                     ]
                   : null,
@@ -394,20 +520,22 @@ class _BoardTileCell extends StatelessWidget {
                     children: [
                       Icon(
                         _tileIcon(tile.type),
-                        size: isCompact ? 16 : 22,
+                        size: isCompact ? 15 : 21,
                         color: accent,
                       ),
                       SizedBox(height: isCompact ? 2 : 4),
-                      Text(
-                        isCompact ? tile.shortLabel : tile.title,
-                        textAlign: TextAlign.center,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: AppColors.textPrimary,
-                          fontSize: isCompact ? 8.2 : 10.5,
-                          fontWeight: FontWeight.w800,
-                          height: 1.1,
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          isCompact ? tile.shortLabel : tile.title,
+                          textAlign: TextAlign.center,
+                          maxLines: 1,
+                          style: TextStyle(
+                            color: AppColors.textPrimary,
+                            fontSize: isCompact ? 8.8 : 10.5,
+                            fontWeight: FontWeight.w800,
+                            height: 1.1,
+                          ),
                         ),
                       ),
                     ],
